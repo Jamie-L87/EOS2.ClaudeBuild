@@ -79,21 +79,21 @@
   --ink-fill:      #252525;  /* background of ink-filled elements (table headers, dark buttons) */
   --on-ink:        #FFFFFF;  /* text on --ink-fill */
   --modal-border:  #000000;
-  --brand-text:    #E22D00;  /* brand red used as small text */
+  --brand-text:    #D42B00;  /* brand red used as small text (was #E22D00; 4.3:1 on --brand-soft) */
   --brand-hover:   #C42700;  /* primary button hover */
   --brand-wash:    #FFEEE6;  /* checked-row hover */
   --danger-hover:  #8A223B;
   --red-text:      #A11616;
   --red-wash:      #FCEAEA;
   --red-dot:       #DF1F1F;
-  --amber-text:    #8A6D1E;
+  --amber-text:    #7A5F12;  /* was #8A6D1E (4.4:1 on --amber-soft) */
   --pending-bg:    #FAF1DA;
   --err-bg:        #F7F0F1;
   --err-text:      #8A223B;
   --info-bg:       #E7EDEE;
   --info-text:     #283D28;
   --warn-bg:       #F6F4EA;
-  --warn-text:     #926D53;
+  --warn-text:     #826049;  /* was #926D53 (4.2:1 on --warn-bg) */
   --soft-border:   #CBD5E1;
   --nav-text:      #334155;
   --menu-text:     #000000;  /* the Menu label in the top nav */
@@ -104,9 +104,14 @@
   --check-fill:    #252525;  /* checked checkbox */
   --placeholder:   #757575;  /* input placeholder text */
   --skipped-row-opacity: 0.55;  /* rows ignored in the column mapper */
-  --control-border: #EBEBEB;  /* quantity stepper outline */
+  --control-border: #757575;  /* quantity stepper outline (was #EBEBEB, 1.2:1) */
   --chip-on-brand: rgba(255, 255, 255, 0.16);  /* count chip on the brand-red bulk action bar */
   --blue-wash:     #F3F5F5;  /* super product component rows */
+
+  /* --- Accessibility tokens (WCAG 2.2 AA) --- */
+  --ink-3-text:    #666666;  /* grey text on light surfaces (--ink-3 is only for decorative use) */
+  --green-text:    #006B59;  /* green text on --green-soft */
+  --input-border:  #757575;  /* form control borders, 3:1+ against the page */
 
   /* --- Experience palette — Blue --- */
   --blue-5:   #F3F5F5;  --blue-10:  #E7EDEE;  --blue-15:  #D0DCDE;
@@ -217,6 +222,9 @@
   --placeholder:   #AAAAAA;
   --skipped-row-opacity: 0.85;
   --control-border: #6E6E6E;
+  --ink-3-text:    #9E9E9E;
+  --green-text:    #3FBF9F;
+  --input-border:  #8F8F8F;
   --chip-on-brand: rgba(0, 0, 0, 0.22);
   --blue-wash:     #182330;
 }
@@ -270,9 +278,59 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="combobox"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
+}
+/* Combobox wrapper in the top nav: its input has no outline of its own */
+.eos-dealer-trigger:has(input:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+/* Fake checkbox box: shows focus when the visually-hidden native input is focused */
+.eos-check-input:focus-visible + .eos-check-box {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* Stepper controls sit inside an overflow:hidden wrapper, so draw their ring inside the box */
+.eos-qty-ctl:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Visually hidden but available to assistive tech and focusable */
+.eos-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Skip link: hidden until focused */
+.eos-skip-link {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  z-index: 1000;
+  padding: 12px 20px;
+  background: var(--ink-fill);
+  color: var(--on-ink);
+  border-radius: var(--radius);
+  font-weight: 700;
+  text-decoration: none;
+}
+.eos-skip-link:focus {
+  top: 8px;
 }
 
 /* Animations */
@@ -290,4 +348,16 @@ textarea:focus-visible {
 }
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+/* Respect the OS "reduce motion" setting. Spinners keep their static shape
+   (a brand-coloured arc) so loading is still visible without movement. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

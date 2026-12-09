@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback, useId } from 'react';
 import { AlphaBrand } from '../../components/AlphaBrand';
 import type { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -23,6 +23,7 @@ import { getPricedAsOf } from '../../data/priceChanges';
 type ExportFormat = 'obx' | 'csv' | 'xlsx' | 'json';
 import type { ParsedItem, SheetData, BasketItem, ExtraFieldKey } from '../../services/parsers';
 import type { SuperChild } from '../../data/superProducts';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { upsert } from '../../services/orderStore';
 import { validateItem } from '../../services/validation';
 import type { ValidationResult } from '../../services/validation';
@@ -88,6 +89,42 @@ function getPriceMismatch(item: BasketItem): PriceMismatch | null {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Accessibility helpers                                               */
+/* ------------------------------------------------------------------ */
+const LIVE_REGION_ID = 'eos-import-live';
+
+/** Single polite live region for the page. Screen readers announce changes without focus moving. */
+function LiveRegion() {
+  return <div id={LIVE_REGION_ID} className="eos-sr-only" role="status" aria-live="polite" aria-atomic="true" />;
+}
+
+/** Announce a message through the live region (clears first so repeated messages are re-read). */
+function announce(message: string) {
+  const el = document.getElementById(LIVE_REGION_ID);
+  if (!el) return;
+  el.textContent = '';
+  window.setTimeout(() => { el.textContent = message; }, 60);
+}
+
+// Validation results arrive one item at a time; batch them into a single announcement.
+const validationTally = { passed: 0, failed: [] as string[], timer: 0 };
+function recordValidation(articleCode: string, valid: boolean) {
+  if (valid) validationTally.passed += 1; else validationTally.failed.push(articleCode);
+  window.clearTimeout(validationTally.timer);
+  validationTally.timer = window.setTimeout(() => {
+    const { passed, failed } = validationTally;
+    validationTally.passed = 0; validationTally.failed = [];
+    const parts: string[] = [];
+    if (passed) parts.push(`${passed} article${passed !== 1 ? 's' : ''} validated`);
+    if (failed.length === 1) parts.push(`Article ${failed[0]} not found`);
+    else if (failed.length > 1) parts.push(`${failed.length} articles not found`);
+    if (parts.length) announce(parts.join('. '));
+  }, 500);
+}
+
+const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ------------------------------------------------------------------ */
 /*  File drop zone accept map                                           */
 /* ------------------------------------------------------------------ */
 const ACCEPT_MAP: Record<string, string> = {
@@ -117,7 +154,7 @@ function PageHeader() {
       <nav style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }} aria-label="Breadcrumb">
         <span style={{ ...sBody, color: 'var(--ink-2)' }}>Home</span>
         <IconChevronRight size={14} stroke={2} />
-        <span style={{ ...sBodyB, color: 'var(--ink)' }}>Import</span>
+        <span style={{ ...sBodyB, color: 'var(--ink)' }} aria-current="page">Import</span>
       </nav>
       <h1 style={{ fontWeight: 700, fontSize: 30, lineHeight: 1.2, margin: '0 0 8px', color: 'var(--ink)', letterSpacing: '0.01em' }}>Import</h1>
       <p style={{ ...sBody, color: 'var(--ink-2)', margin: 0, maxWidth: 720 }}>
@@ -141,6 +178,7 @@ function FileDropZone({ onParsed, disabled }: { onParsed: (e: FileParseEvent) =>
   async function processFiles(files: FileList) {
     if (!files?.length) return;
     setLoading(true);
+    announce('Parsing file…');
     setFileNames(Array.from(files).map(f => f.name));
     setCurrentIdx(0);
     setSummary(null);
@@ -179,16 +217,21 @@ function FileDropZone({ onParsed, disabled }: { onParsed: (e: FileParseEvent) =>
     setLoading(false);
     setFileNames(Array.from(files).map(f => f.name));
     const count = all.length;
-    setSummary(count === 0
+    const summaryText = count === 0
       ? 'No article codes detected'
-      : `${count} article${count !== 1 ? 's' : ''} found from ${files.length} file${files.length !== 1 ? 's' : ''}`);
+      : `${count} article${count !== 1 ? 's' : ''} found from ${files.length} file${files.length !== 1 ? 's' : ''}`;
+    setSummary(summaryText);
+    announce(count === 0 ? summaryText : `${count} article${count !== 1 ? 's' : ''} imported from ${files.length} file${files.length !== 1 ? 's' : ''}`);
     onParsed({ items: all, fileName: Array.from(files).map(f => f.name).join(', '), format: 'Mixed' });
   }
 
   const idle = !loading && fileNames.length === 0;
+  const zoneRef = useRef<HTMLDivElement>(null);
+  const openPicker = () => { if (!disabled && !loading) inputRef.current?.click(); };
 
   return (
     <div
+      ref={zoneRef}
       className="om-dropzone"
       data-state={loading ? 'loading' : (dragging ? 'dragging' : (fileNames.length ? 'files' : 'idle'))}
       onClick={() => !disabled && !loading && inputRef.current?.click()}
@@ -198,18 +241,20 @@ function FileDropZone({ onParsed, disabled }: { onParsed: (e: FileParseEvent) =>
         e.preventDefault(); setDragging(false);
         if (e.dataTransfer.files?.length) processFiles(e.dataTransfer.files);
       }}
-      role="button"
-      tabIndex={(disabled || loading) ? -1 : 0}
-      onKeyDown={(e) => e.key === 'Enter' && !loading && inputRef.current?.click()}
-      aria-label="Upload file"
+      // Only a button while idle: once files are shown the zone holds its own "Change files" button.
+      role={idle ? 'button' : 'group'}
+      tabIndex={(disabled || !idle) ? -1 : 0}
+      onKeyDown={idle ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(); } } : undefined}
+      aria-label={idle ? 'Drop file here or browse files. Accepted types: ' + Object.keys(ACCEPT_MAP).join(', ') : 'File upload'}
+      aria-busy={loading}
       style={dropzoneStyles.zone(dragging, loading)}
     >
-      <input ref={inputRef} type="file" accept={ACCEPTED_EXT} multiple style={{ display: 'none' }}
+      <input ref={inputRef} type="file" accept={ACCEPTED_EXT} multiple style={{ display: 'none' }} tabIndex={-1} aria-hidden="true"
         onChange={(e) => { if (e.target.files?.length) processFiles(e.target.files); e.target.value = ''; }} />
 
       {loading ? (
         <>
-          <div style={dropzoneStyles.spinner} />
+          <div style={dropzoneStyles.spinner} aria-hidden="true" />
           <div style={{ ...sBodyB, color: 'var(--ink)', marginTop: 12 }}>{fileNames[currentIdx]}</div>
           <div style={{ ...sBody, color: 'var(--ink-2)', marginTop: 4 }}>
             {fileNames.length > 1 ? `Processing file ${currentIdx + 1} of ${fileNames.length}…` : 'Parsing file…'}
@@ -234,7 +279,11 @@ function FileDropZone({ onParsed, disabled }: { onParsed: (e: FileParseEvent) =>
           </div>
           {summary && <div style={{ ...sBody, color: 'var(--ink-2)', marginTop: 4 }}>{summary}</div>}
           <button
-            onClick={(e) => { e.stopPropagation(); setFileNames([]); setSummary(null); onParsed({ items: [], fileName: null }); }}
+            onClick={(e) => {
+              e.stopPropagation(); setFileNames([]); setSummary(null); onParsed({ items: [], fileName: null });
+              // The button unmounts; hand focus to the zone (a button again once idle).
+              window.setTimeout(() => zoneRef.current?.focus(), 0);
+            }}
             style={dropzoneStyles.clearBtn}>
             Change files
           </button>
@@ -254,7 +303,6 @@ const dropzoneStyles = {
     display: 'flex', flexDirection: 'column' as const, alignItems: 'center', justifyContent: 'center',
     cursor: loading ? 'default' : 'pointer',
     transition: 'border-color .15s ease, background .15s ease',
-    outline: 'none',
     padding: 20,
   }),
   icon: {
@@ -319,7 +367,7 @@ function ArticleInput({ onAdd, disabled }: { onAdd: (items: ParsedItem[]) => voi
           fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
           ...sBody, fontSize: 13.5,
           color: 'var(--ink)', background: 'var(--bg)',
-          outline: 'none', resize: 'vertical',
+          resize: 'vertical',
           transition: 'border-color .15s ease, box-shadow .15s ease',
         }}
       />
@@ -407,7 +455,7 @@ function ColumnMapper({ sheetData, onConfirm, onCancel }: {
             We couldn't recognise this file's layout. Pick the columns that contain article codes and quantities. This works best when each row represents a single line item.
           </div>
         </div>
-        <button onClick={onCancel} aria-label="Cancel mapping"
+        <button onClick={onCancel} aria-label="Cancel mapping" title="Cancel mapping"
           style={{ width: 36, height: 36, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ink)', borderRadius: 'var(--radius)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconClose size={18} />
         </button>
@@ -417,32 +465,34 @@ function ColumnMapper({ sheetData, onConfirm, onCancel }: {
         {sheetData.length > 1 && (
           <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <span style={{ ...sBodyB, color: 'var(--ink-2)' }}>SHEET</span>
-            <select value={sheetIdx} onChange={(e) => setSheetIdx(Number(e.target.value))}
-              style={{ height: 40, padding: '0 12px', border: '1px solid var(--ink-3)', borderRadius: 'var(--radius)', background: 'var(--bg)', ...sBody, color: 'var(--ink)', minWidth: 140 }}>
+            <select value={sheetIdx} aria-label="Sheet" onChange={(e) => setSheetIdx(Number(e.target.value))}
+              style={{ height: 40, padding: '0 12px', border: '1px solid var(--input-border)', borderRadius: 'var(--radius)', background: 'var(--bg)', ...sBody, color: 'var(--ink)', minWidth: 140 }}>
               {sheetData.map((s, i) => <option key={i} value={i}>{s.name}</option>)}
             </select>
           </label>
         )}
         <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <span style={{ ...sBodyB, color: 'var(--ink-2)' }}>SKIP ROWS</span>
-          <input type="number" min={0} value={skipRows}
+          <input type="number" min={0} value={skipRows} aria-label="Skip rows"
             onChange={(e) => setSkipRows(Number(e.target.value || 0))}
-            style={{ height: 40, padding: '0 12px', border: '1px solid var(--ink-3)', borderRadius: 'var(--radius)', background: 'var(--bg)', ...sBody, color: 'var(--ink)', minWidth: 140 }} />
+            style={{ height: 40, padding: '0 12px', border: '1px solid var(--input-border)', borderRadius: 'var(--radius)', background: 'var(--bg)', ...sBody, color: 'var(--ink)', minWidth: 140 }} />
         </label>
       </div>
 
       <div style={{ border: '1px solid var(--line)', borderRadius: 'var(--radius)', overflow: 'auto', maxHeight: 360, marginBottom: 18 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'auto' }}>
+          <caption className="eos-sr-only">Spreadsheet preview: choose what each column contains</caption>
           <thead>
             <tr>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '10px 12px', textAlign: 'left', verticalAlign: 'top', borderRight: '1px solid #3a3a3a', minWidth: 60, position: 'sticky', top: 0, zIndex: 1 }}>Row</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '10px 12px', textAlign: 'left', verticalAlign: 'top', borderRight: '1px solid #3a3a3a', minWidth: 60, position: 'sticky', top: 0, zIndex: 1 }}>Row</th>
               {Array.from({ length: maxCols }).map((_, c) => (
-                <th key={c} style={{ background: 'var(--ink-fill)', color: '#fff', padding: '10px 12px', textAlign: 'left', verticalAlign: 'top', borderRight: '1px solid #3a3a3a', minWidth: 140, position: 'sticky', top: 0, zIndex: 1 }}>
+                <th scope="col" key={c} style={{ background: 'var(--ink-fill)', color: '#fff', padding: '10px 12px', textAlign: 'left', verticalAlign: 'top', borderRight: '1px solid #3a3a3a', minWidth: 140, position: 'sticky', top: 0, zIndex: 1 }}>
                   <div style={{ ...sBody, color: '#fff', marginBottom: 6 }}>Col {c + 1}</div>
                   <select
+                    aria-label={`Column ${c + 1} contents`}
                     value={columnRoles[c] || 'ignore'}
                     onChange={(e) => setRole(c, e.target.value)}
-                    style={{ width: '100%', height: 32, padding: '0 8px', background: 'var(--bg)', border: '1px solid var(--ink-3)', ...sBody, color: 'var(--ink)', borderRadius: 4 }}>
+                    style={{ width: '100%', height: 32, padding: '0 8px', background: 'var(--bg)', border: '1px solid var(--input-border)', ...sBody, color: 'var(--ink)', borderRadius: 4 }}>
                     {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </th>
@@ -567,6 +617,7 @@ function useBasket() {
       const next = [...prev, ...newItems];
       setTimeout(() => {
         validateBasketItems(newItems, ({ id, result }) => {
+          recordValidation(newItems.find(n => n.id === id)?.articleCode ?? '', result.valid);
           setItems(cur => cur.map(i => {
             if (i.id !== id) return i;
             return applyValidation(i, result);
@@ -615,6 +666,7 @@ function useBasket() {
       const it = updated[idx];
       setTimeout(() => {
         validateBasketItems([it], ({ id: vid, result }) => {
+          recordValidation(it.articleCode, result.valid);
           setItems(cur => cur.map(i => {
             if (i.id !== vid) return i;
             return applyValidation(i, result);
@@ -673,16 +725,16 @@ function useBasket() {
 /* ------------------------------------------------------------------ */
 function Chip({ label, color, title }: { label: string; color?: 'green' | 'red' | 'amber' | 'blue'; title?: string }) {
   const colorMap = {
-    green: { bg: 'var(--green-soft)', fg: 'var(--green)' },
-    red:   { bg: 'var(--red-soft)',   fg: 'var(--red)'   },
-    amber: { bg: 'var(--amber-soft)', fg: 'var(--amber)' },
+    green: { bg: 'var(--green-soft)', fg: 'var(--green-text)' },
+    red:   { bg: 'var(--red-soft)',   fg: 'var(--red-text)'   },
+    amber: { bg: 'var(--amber-soft)', fg: 'var(--amber-text)' },
     blue:  { bg: 'var(--blue-soft)',  fg: 'var(--blue)'  },
   };
   const c = color ? colorMap[color] : { bg: 'var(--line)', fg: 'var(--ink-2)' };
   return (
     <span title={title} style={{ ...sBodyB, color: c.fg, background: c.bg, padding: '4px 10px', borderRadius: 999 }}>
       {title
-        ? <span style={{ textDecoration: 'underline dotted', textDecorationColor: c.fg, textUnderlineOffset: 3 }}>{label}</span>
+        ? <><span style={{ textDecoration: 'underline dotted', textDecorationColor: c.fg, textUnderlineOffset: 3 }}>{label}</span><span className="eos-sr-only">. {title}</span></>
         : label}
     </span>
   );
@@ -713,10 +765,11 @@ function SuperChildrenTable({ parent }: { parent: BasketItem }) {
         Bundle Contents · {parent.superChildren!.length} parts
       </div>
       <table style={{ width: '100%', borderCollapse: 'collapse', background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
+        <caption className="eos-sr-only">Bundle contents for {parent.articleCode}</caption>
         <thead>
           <tr style={{ background: 'var(--bg-soft)' }}>
             {['Component Item', 'Feature String', 'Short Description', 'PLC', 'Quantity', 'Total Price'].map((h, i) => (
-              <th key={h} style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4, padding: '10px 12px', textAlign: i >= 4 ? 'center' : 'left', whiteSpace: 'nowrap' }}>{h}</th>
+              <th scope="col" key={h} style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4, padding: '10px 12px', textAlign: i >= 4 ? 'center' : 'left', whiteSpace: 'nowrap' }}>{h}</th>
             ))}
           </tr>
         </thead>
@@ -732,7 +785,7 @@ function SuperChildrenTable({ parent }: { parent: BasketItem }) {
                 <td style={{ padding: '10px 12px', verticalAlign: 'middle' }}><span style={{ ...sBody, color: 'var(--ink-2)', fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace", fontSize: 12 }}>{c.productCode}</span></td>
                 <td style={{ padding: '10px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
                   <span style={{ ...sBodyB, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{effQty}</span>
-                  {parentQty > 1 && <span style={{ ...sBody, color: 'var(--ink-3)', marginLeft: 6, fontSize: 11 }}>({c.qty} × {parentQty})</span>}
+                  {parentQty > 1 && <span style={{ ...sBody, color: 'var(--ink-3-text)', marginLeft: 6, fontSize: 11 }}>({c.qty} × {parentQty})</span>}
                 </td>
                 <td style={{ padding: '10px 12px', verticalAlign: 'middle', textAlign: 'right' }}>
                   <span style={{ ...sBody, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice(total, c.currency || parent.currency)}</span>
@@ -776,6 +829,9 @@ function BasketRow({ item, lineNum, onRemove, onQtyChange, onCopy, onUpdateArtic
   };
 
   const status = item.validationStatus;
+  const errId = `err-${item.id}`;
+  const capId = `cap-${item.id}`;
+  const priceDateText = priceNote ?? 'Pricing date differs from today - figures shown may change';
   const isSuper = !!item.isSuper && Array.isArray(item.superChildren);
   const rowBg = status === 'failed' ? 'var(--red-soft)' : (isSuper && expanded ? 'var(--blue-soft)' : 'transparent');
 
@@ -785,23 +841,30 @@ function BasketRow({ item, lineNum, onRemove, onQtyChange, onCopy, onUpdateArtic
         <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'center' }}>
             {isSuper ? (
-              <button onClick={() => setExpanded(!expanded)} aria-label={expanded ? 'Collapse parts' : 'Expand parts'}
+              <button onClick={() => setExpanded(!expanded)} aria-label={expanded ? 'Collapse parts' : 'Expand parts'} aria-expanded={expanded}
                 style={{ width: 22, height: 22, borderRadius: 4, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ink-2)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background .12s ease' }}>
                 {expanded ? <IconMinus size={14} stroke={2.4} /> : <IconPlus size={14} stroke={2.4} />}
               </button>
             ) : <span style={{ width: 22 }} />}
             <span style={{ ...sBody, color: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}>{lineNum}</span>
-            {status === 'pending' && <span style={{ width: 14, height: 14, borderRadius: '50%', border: '2px solid var(--line)', borderTopColor: 'var(--brand)', display: 'inline-block', animation: 'spin .8s linear infinite', flexShrink: 0 }} />}
-            {status === 'passed' && !isSuper && <span style={{ width: 16, height: 16, borderRadius: 8, background: 'var(--green)', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><IconCheck size={10} stroke={3} /></span>}
-            {status === 'failed' && <span style={{ width: 16, height: 16, borderRadius: 8, background: 'var(--red)', color: 'var(--on-red)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><IconClose size={10} stroke={3} /></span>}
+            {status === 'pending' && <span role="img" aria-label="Validating" style={{ width: 14, height: 14, borderRadius: '50%', border: '2px solid var(--line)', borderTopColor: 'var(--brand)', display: 'inline-block', animation: 'spin .8s linear infinite', flexShrink: 0 }} />}
+            {status === 'passed' && !isSuper && <span role="img" aria-label="Validated" style={{ width: 16, height: 16, borderRadius: 8, background: 'var(--green)', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><IconCheck size={10} stroke={3} /></span>}
+            {status === 'failed' && <span role="img" aria-label="Not found" style={{ width: 16, height: 16, borderRadius: 8, background: 'var(--red)', color: 'var(--on-red)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><IconClose size={10} stroke={3} /></span>}
           </div>
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle' }}>
           {editing ? (
+            <>
             <input autoFocus value={editVal} onChange={(e) => setEditVal(e.target.value)}
+              aria-label={`Article code and feature string, line ${lineNum}`}
+              aria-required="true"
+              aria-invalid={status === 'failed' && !!item.validationError}
+              aria-describedby={status === 'failed' && item.validationError ? errId : undefined}
               onBlur={saveEdit}
               onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEditing(false); }}
-              style={{ width: '100%', height: 36, border: '2px solid var(--brand)', borderRadius: 4, padding: '0 10px', ...sBody, color: 'var(--ink)', outline: 'none', fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace" }} />
+              style={{ width: '100%', height: 36, border: '2px solid var(--brand)', borderRadius: 4, padding: '0 10px', ...sBody, color: 'var(--ink)', fontFamily: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace" }} />
+            {status === 'failed' && item.validationError && <span id={errId} className="eos-sr-only">{item.validationError}</span>}
+            </>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <div style={{ flex: 1, minWidth: 0, cursor: 'text' }} onClick={startEdit}>
@@ -812,17 +875,17 @@ function BasketRow({ item, lineNum, onRemove, onQtyChange, onCopy, onUpdateArtic
                   )}
                 </div>
                 {status === 'failed' && item.validationError && (
-                  <div style={{ ...sBody, fontSize: 12, color: 'var(--red)', marginTop: 4 }}>{item.validationError}</div>
+                  <div id={errId} style={{ ...sBody, fontSize: 12, color: 'var(--red-text)', marginTop: 4 }}>{item.validationError}</div>
         )}
               </div>
-              <button onClick={startEdit} aria-label="Edit code" className="om-row-action" style={rowActionStyle}>
+              <button onClick={startEdit} aria-label={`Edit article code ${item.articleCode}`} aria-describedby={status === 'failed' && item.validationError ? errId : undefined} className="om-row-action" style={rowActionStyle}>
                 <IconEdit size={14} stroke={1.7} />
               </button>
             </div>
           )}
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle' }}>
-          {status === 'pending' && <span style={{ ...sBody, color: 'var(--ink-3)' }}>Looking up…</span>}
+          {status === 'pending' && <span style={{ ...sBody, color: 'var(--ink-3-text)' }}>Looking up…</span>}
           {status === 'passed'  && (
             <div>
               <span style={{ ...sBody, color: 'var(--ink)' }}>{item.productName || '—'}</span>
@@ -833,63 +896,65 @@ function BasketRow({ item, lineNum, onRemove, onQtyChange, onCopy, onUpdateArtic
               )}
             </div>
           )}
-          {status === 'failed'  && <span style={{ ...sBodyB, color: 'var(--red)' }}>Not found</span>}
+          {status === 'failed'  && <span style={{ ...sBodyB, color: 'var(--red-text)' }}>Not found</span>}
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle' }}>
           {status === 'passed' && item.leadTime
             ? <span style={{ ...sBody, color: 'var(--ink-2)' }}>{item.leadTime}</span>
-            : <span style={{ color: 'var(--ink-3)' }}>—</span>}
+            : <span style={{ color: 'var(--ink-3-text)' }}>—</span>}
         </td>
         <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', border: '1px solid var(--control-border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
-            <button onClick={() => onQtyChange(item.qty - 1)} disabled={item.qty <= 1}
+            <button onClick={() => onQtyChange(item.qty - 1)} disabled={item.qty <= 1} className="eos-qty-ctl" aria-label={`Decrease quantity of ${item.articleCode}`}
               style={{ width: 32, height: 32, border: 'none', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', ...sLargeB, fontSize: 18, lineHeight: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>−</button>
-            <input value={item.qty} type="number" min={1} max={MAX_QTY} maxLength={5} onChange={(e) => onQtyChange(e.target.value)}
-              style={{ width: 50, height: 32, border: 'none', borderLeft: '1px solid var(--control-border)', borderRight: '1px solid var(--control-border)', textAlign: 'center', outline: 'none', ...sBodyB, color: 'var(--ink)', background: 'var(--bg)', MozAppearance: 'textfield' as const }} aria-label="Quantity" />
-            <button onClick={() => onQtyChange(item.qty + 1)} disabled={item.qty >= MAX_QTY}
+            <input value={item.qty} type="number" min={1} max={MAX_QTY} maxLength={5} onChange={(e) => onQtyChange(e.target.value)} className="eos-qty-ctl"
+              aria-invalid={!!item.qtyCapped} aria-describedby={item.qtyCapped ? capId : undefined} aria-required="true"
+              style={{ width: 50, height: 32, border: 'none', borderLeft: '1px solid var(--control-border)', borderRight: '1px solid var(--control-border)', textAlign: 'center', ...sBodyB, color: 'var(--ink)', background: 'var(--bg)', MozAppearance: 'textfield' as const }} aria-label={`Quantity of ${item.articleCode}`} />
+            <button onClick={() => onQtyChange(item.qty + 1)} disabled={item.qty >= MAX_QTY} className="eos-qty-ctl" aria-label={`Increase quantity of ${item.articleCode}`}
               style={{ width: 32, height: 32, border: 'none', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', ...sLargeB, fontSize: 18, lineHeight: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>+</button>
           </div>
           {item.qtyCapped && (
-            <div style={{ ...sBody, fontSize: 11, color: 'var(--amber)', marginTop: 4, maxWidth: 90 }}>Quantity cannot exceed 99,999</div>
+            <div id={capId} style={{ ...sBody, fontSize: 11, color: 'var(--amber-text)', marginTop: 4, maxWidth: 90 }}>Quantity cannot exceed 99,999</div>
           )}
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle', textAlign: 'right' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
             {priceMismatch && (
-              <span title={`Price mismatch: imported file shows ${formatPrice(priceMismatch.fileValue, item.currency)}, EOS shows ${formatPrice(priceMismatch.catalogValue, item.currency)}`}
-                style={{ display: 'inline-flex', color: 'var(--amber)', flexShrink: 0 }}>
+              <span role="img" aria-label={`Price mismatch: imported file shows ${formatPrice(priceMismatch.fileValue, item.currency)}, EOS shows ${formatPrice(priceMismatch.catalogValue, item.currency)}`}
+                title={`Price mismatch: imported file shows ${formatPrice(priceMismatch.fileValue, item.currency)}, EOS shows ${formatPrice(priceMismatch.catalogValue, item.currency)}`}
+                style={{ display: 'inline-flex', color: 'var(--amber-text)', flexShrink: 0 }}>
                 <IconAlert size={15} stroke={1.8} />
               </span>
             )}
             <span title={priceDated ? priceNote ?? 'Pricing date differs from today — figures shown may change' : undefined}>
-              {item.listPrice > 0 ? <span style={{ ...sBody, color: priceDated ? 'var(--red)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice(pricedListPrice, item.currency)}</span> : <span style={{ color: 'var(--ink-3)' }}>—</span>}
+              {item.listPrice > 0 ? <><span style={{ ...sBody, color: priceDated ? 'var(--red-text)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice(pricedListPrice, item.currency)}</span>{priceDated && <span className="eos-sr-only">. {priceDateText}</span>}</> : <span style={{ color: 'var(--ink-3-text)' }}>—</span>}
             </span>
           </div>
         </td>
         <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
           {contractDiscount !== null
             ? <span style={{ ...sBodyB, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{contractDiscount}%</span>
-            : <span style={{ color: 'var(--ink-3)' }}>—</span>}
+            : <span style={{ color: 'var(--ink-3-text)' }}>—</span>}
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle', textAlign: 'right' }} title={priceDated ? priceNote ?? 'Pricing date differs from today — figures shown may change' : undefined}>
           {item.listPrice > 0
-            ? <span style={{ ...sBody, color: priceDated ? 'var(--red)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice(contractUnitPrice ?? pricedListPrice, item.currency)}</span>
-            : <span style={{ color: 'var(--ink-3)' }}>—</span>}
+            ? <><span style={{ ...sBody, color: priceDated ? 'var(--red-text)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice(contractUnitPrice ?? pricedListPrice, item.currency)}</span>{priceDated && <span className="eos-sr-only">. Pricing date differs from today</span>}</>
+            : <span style={{ color: 'var(--ink-3-text)' }}>—</span>}
         </td>
         <td style={{ padding: '12px 18px', verticalAlign: 'middle', textAlign: 'right' }} title={priceDated ? priceNote ?? 'Pricing date differs from today — figures shown may change' : undefined}>
           {item.listPrice > 0
-            ? <span style={{ ...sBodyB, color: priceDated ? 'var(--red)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice((contractUnitPrice ?? pricedListPrice) * item.qty, item.currency)}</span>
-            : <span style={{ color: 'var(--ink-3)' }}>—</span>}
+            ? <><span style={{ ...sBodyB, color: priceDated ? 'var(--red-text)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{formatPrice((contractUnitPrice ?? pricedListPrice) * item.qty, item.currency)}</span>{priceDated && <span className="eos-sr-only">. Pricing date differs from today</span>}</>
+            : <span style={{ color: 'var(--ink-3-text)' }}>—</span>}
         </td>
         <td style={{ padding: '12px 12px', verticalAlign: 'middle', textAlign: 'center' }}>
           <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
             {isSuper && (
-              <button onClick={onExplode} aria-label="Explode super product" title="Explode into individual lines" className="om-row-action" style={rowActionStyle}>
+              <button onClick={onExplode} aria-label={`Explode super product ${item.articleCode}`} title="Explode into individual lines" className="om-row-action" style={rowActionStyle}>
                 <IconExplode size={15} />
               </button>
             )}
-            <button onClick={onCopy}   aria-label="Duplicate" className="om-row-action" style={rowActionStyle}><IconCopy size={15} stroke={1.7} /></button>
-            <button onClick={onRemove} aria-label="Remove"    className="om-row-action" style={rowActionStyle}><IconTrash size={15} stroke={1.7} /></button>
+            <button onClick={onCopy}   aria-label={`Duplicate ${item.articleCode}`} className="om-row-action" style={rowActionStyle}><IconCopy size={15} stroke={1.7} /></button>
+            <button onClick={onRemove} aria-label={`Remove ${item.articleCode}`} className="om-row-action" style={rowActionStyle}><IconTrash size={15} stroke={1.7} /></button>
           </div>
         </td>
       </tr>
@@ -931,7 +996,7 @@ function fmtPreviewValue(key: ExtraFieldKey, item: BasketItem, currency: string)
   return val != null && val !== '' ? String(val) : '—';
 }
 
-function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selectedContract, onConfirm, onCancel }: {
+function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selectedContract, onConfirm, onCancel, returnFocusTo }: {
   format: ExportFormat;
   hasSuperProducts: boolean;
   hasContract: boolean;
@@ -939,11 +1004,14 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
   selectedContract: Contract | null;
   onConfirm: (fields: ExtraFieldKey[], expandSuper: boolean) => Promise<void>;
   onCancel: () => void;
+  returnFocusTo: () => HTMLElement | null | undefined;
 }) {
+  const titleId = useId();
   const [selected, setSelected] = useState<Set<ExtraFieldKey>>(new Set());
   const [expandSuper, setExpandSuper] = useState(false);
   const [loading, setLoading] = useState(false);
   const formatMeta = { obx: 'EOS', csv: 'CSV', xlsx: 'Excel', json: 'JSON' }[format];
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, { onEscape: loading ? undefined : onCancel, returnFocusTo });
 
   const previewRows = useMemo(() => {
     const raw = expandSuper ? expandSuperItems(items) : items;
@@ -964,6 +1032,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
 
   const handleConfirm = async () => {
     setLoading(true);
+    dialogRef.current?.focus(); // the Download button is about to unmount
     await onConfirm(
       EXTRA_EXPORT_FIELDS.filter(f => selected.has(f.key)).map(f => f.key),
       expandSuper,
@@ -990,11 +1059,11 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
         <>
           <div style={{ height: 1, background: 'var(--line)', margin: '0 24px' }} />
           <div style={{ padding: '14px 24px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <div style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 2, border: expandSuper ? 'none' : '1px solid var(--ink-2)', background: expandSuper ? 'var(--check-fill)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s ease' }}>
+            <label style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+              <input type="checkbox" className="eos-check-input eos-sr-only" checked={expandSuper} onChange={e => setExpandSuper(e.target.checked)} />
+              <div className="eos-check-box" aria-hidden="true" style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 2, border: expandSuper ? 'none' : '1px solid var(--ink-2)', background: expandSuper ? 'var(--check-fill)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s ease' }}>
                 {expandSuper && <svg width={11} height={11} viewBox="0 0 12 12" fill="none"><polyline points="2,6 5,9 10,3" stroke="#fff" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"/></svg>}
               </div>
-              <input type="checkbox" checked={expandSuper} onChange={e => setExpandSuper(e.target.checked)} style={{ display: 'none' }} />
               <div>
                 <div style={{ ...sBody, color: 'var(--ink)', fontSize: 13 }}>Expand super products into component lines</div>
                 <div style={{ ...sBody, color: 'var(--ink-2)', fontSize: 12, marginTop: 1 }}>Each super product is replaced by its individual component articles</div>
@@ -1015,11 +1084,11 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
             const disabled = needsContract && !hasContract;
             const checked = selected.has(f.key);
             return (
-              <label key={f.key} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 40, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.4 : 1 }}>
-                <div style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 2, border: checked ? 'none' : '1px solid var(--ink-2)', background: checked ? 'var(--check-fill)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s ease' }}>
+              <label key={f.key} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, minHeight: 40, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.4 : 1 }}>
+                <input type="checkbox" className="eos-check-input eos-sr-only" checked={checked} disabled={disabled} onChange={() => !disabled && toggle(f.key)} />
+                <div className="eos-check-box" aria-hidden="true" style={{ flexShrink: 0, width: 18, height: 18, borderRadius: 2, border: checked ? 'none' : '1px solid var(--ink-2)', background: checked ? 'var(--check-fill)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s ease' }}>
                   {checked && <svg width={11} height={11} viewBox="0 0 12 12" fill="none"><polyline points="2,6 5,9 10,3" stroke="#fff" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"/></svg>}
                 </div>
-                <input type="checkbox" checked={checked} disabled={disabled} onChange={() => !disabled && toggle(f.key)} style={{ display: 'none' }} />
                 <span style={{ ...sBody, color: 'var(--ink)', fontSize: 13 }}>{f.label}</span>
               </label>
             );
@@ -1038,6 +1107,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
   /* Preview table — rendered live in the right panel */
   const previewTable = (
     <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+      <caption className="eos-sr-only">Export preview: first {previewRows.length} rows</caption>
       <colgroup>
         <col style={{ width: '32%', minWidth: 160 }} />
         <col style={{ width: 52 }} />
@@ -1047,12 +1117,12 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
       </colgroup>
       <thead>
         <tr>
-          <th style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', overflow: 'hidden', fontFamily: 'inherit' }}>
+          <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', overflow: 'hidden', fontFamily: 'inherit' }}>
             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Article Code</div>
           </th>
-          <th style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', fontFamily: 'inherit' }}>Qty</th>
+          <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', fontFamily: 'inherit' }}>Qty</th>
           {EXTRA_EXPORT_FIELDS.filter(f => selected.has(f.key)).map(f => (
-            <th key={f.key} style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', overflow: 'hidden', fontFamily: 'inherit' }}>
+            <th scope="col" key={f.key} style={{ background: 'var(--ink-fill)', color: '#fff', ...sBodyB, fontSize: 12, padding: '0 12px', height: 36, textAlign: 'left', overflow: 'hidden', fontFamily: 'inherit' }}>
               <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.label}</div>
             </th>
           ))}
@@ -1106,7 +1176,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
         onClick={loading ? undefined : onCancel}
         style={{ position: 'fixed', inset: 0, background: 'var(--backdrop)', zIndex: 300 }}
       />
-      <div style={{
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={loading} style={{
         position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%,-50%)',
         zIndex: 301, background: 'var(--bg)', border: '2px solid var(--black)',
         borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-pop)',
@@ -1117,17 +1187,17 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 24px 16px' }}>
           <div>
-            <div style={{ ...sLargeB, color: 'var(--ink)' }}>Export as {formatMeta}</div>
+            <div id={titleId} style={{ ...sLargeB, color: 'var(--ink)' }}>Export as {formatMeta}</div>
             <div style={{ ...sBody, color: 'var(--ink-2)', marginTop: 2 }}>Choose which fields to include</div>
           </div>
-          <button onClick={onCancel} className="om-row-action" style={{ width: 32, height: 32, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 'var(--radius)', flexShrink: 0, color: 'var(--ink-2)' }}>
+          <button onClick={onCancel} aria-label="Close export dialog" disabled={loading} className="om-row-action" style={{ width: 32, height: 32, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 'var(--radius)', flexShrink: 0, color: 'var(--ink-2)' }}>
             <IconClose size={16} />
           </button>
         </div>
 
         {loading ? (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: '32px 24px' }}>
-            <div style={{ width: 32, height: 32, borderRadius: '50%', border: '3px solid var(--line)', borderTopColor: 'var(--brand)', animation: 'spin 0.7s linear infinite', flexShrink: 0 }} />
+          <div role="status" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: '32px 24px' }}>
+            <div aria-hidden="true" style={{ width: 32, height: 32, borderRadius: '50%', border: '3px solid var(--line)', borderTopColor: 'var(--brand)', animation: 'spin 0.7s linear infinite', flexShrink: 0 }} />
             <div style={{ textAlign: 'center' }}>
               <div style={{ ...sLargeB, color: 'var(--ink)', marginBottom: 4 }}>Fetching field data…</div>
               <div style={{ ...sBody, color: 'var(--ink-2)', fontSize: 13 }}>Retrieving additional product information. This may take a moment.</div>
@@ -1295,12 +1365,18 @@ function Match({ w, h }: { w: number; h: number }) {
 function ClearBasketConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
   const [phase, setPhase] = useState<'idle' | 'match' | 'burning'>('idle');
   const [origin, setOrigin] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descId = useId();
   const busy = phase !== 'idle';
+  // Moves focus in (to "No", the safe choice), traps Tab, Escape cancels, focus returns to the opener.
+  const boxRef = useFocusTrap<HTMLDivElement>(true, { onEscape: busy ? undefined : onCancel });
   const burning = phase === 'burning';
   const tongues = useMemo(() => (origin ? buildTongues(origin.w, origin.h) : []), [origin]);
 
   const handleYes = () => {
+    if (busy) return;
+    // Reduced motion: skip the 5.5s burn animation and clear straight away.
+    if (prefersReducedMotion()) { onConfirm(); return; }
     const rect = boxRef.current?.getBoundingClientRect();
     if (rect) setOrigin({ x: rect.left, y: window.innerHeight - rect.bottom, w: rect.width, h: rect.height });
     setPhase('match');
@@ -1329,7 +1405,7 @@ function ClearBasketConfirm({ onConfirm, onCancel }: { onConfirm: () => void; on
           ))}
         </div>
       )}
-      <div ref={boxRef} className={burning ? 'om-burn-box' : undefined} style={{
+      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descId} className={burning ? 'om-burn-box' : undefined} style={{
         position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%,-50%)',
         zIndex: 301, background: 'var(--bg)', border: '2px solid var(--black)',
         borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-pop)',
@@ -1337,8 +1413,8 @@ function ClearBasketConfirm({ onConfirm, onCancel }: { onConfirm: () => void; on
         animation: 'pickerIn .14s cubic-bezier(.4,0,.2,1)',
       }}>
         <div className={burning ? 'om-burn-content' : undefined} style={{ padding: '24px 24px 20px', position: 'relative', zIndex: 1 }}>
-          <div style={{ ...sLargeB, color: 'var(--ink)', marginBottom: 8 }}>Clear Basket</div>
-          <div style={{ ...sBody, color: 'var(--ink-2)' }}>Are you sure you want to clear your basket? This can't be undone.</div>
+          <div id={titleId} style={{ ...sLargeB, color: 'var(--ink)', marginBottom: 8 }}>Clear Basket</div>
+          <div id={descId} style={{ ...sBody, color: 'var(--ink-2)' }}>Are you sure you want to clear your basket? This can't be undone.</div>
         </div>
         <div style={{ borderTop: '1px solid var(--line)', padding: 16, display: 'flex', justifyContent: 'flex-end', gap: 10, position: 'relative', zIndex: 1, opacity: busy ? 0.4 : 1, pointerEvents: busy ? 'none' : 'auto' }}>
           <button onClick={onCancel} className="om-stroke-btn"
@@ -1384,13 +1460,18 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
   const [exportPicker, setExportPicker] = useState<ExportFormat | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const saveMenuRef = useRef<HTMLDivElement>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!saveMenuOpen) return;
     const handler = (e: MouseEvent) => {
       if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) setSaveMenuOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setSaveMenuOpen(false); exportBtnRef.current?.focus(); }
+    };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', handler); document.removeEventListener('keydown', onKey); };
   }, [saveMenuOpen]);
 
   const lineNumMap = useMemo(() => {
@@ -1476,7 +1557,7 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
           id="basket-contract"
           value={selectedContract?.id ?? ''}
           onChange={e => onContractChange(e.target.value)}
-          style={{ height: 36, padding: '0 12px', border: '1.5px solid var(--ink-3)', borderRadius: 'var(--radius)', ...sBody, color: 'var(--ink)', background: 'var(--bg)', minWidth: 260, fontFamily: 'inherit' }}
+          style={{ height: 36, padding: '0 12px', border: '1.5px solid var(--input-border)', borderRadius: 'var(--radius)', ...sBody, color: 'var(--ink)', background: 'var(--bg)', minWidth: 260, fontFamily: 'inherit' }}
         >
           <option value="">No contract — list prices only</option>
           {CONTRACTS.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -1490,7 +1571,7 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
           type="date"
           value={pricingDate}
           onChange={e => onPricingDateChange(e.target.value)}
-          style={{ height: 36, padding: '0 12px', border: '1.5px solid var(--ink-3)', borderRadius: 'var(--radius)', ...sBody, color: 'var(--ink)', background: 'var(--bg)', fontFamily: 'inherit' }}
+          style={{ height: 36, padding: '0 12px', border: '1.5px solid var(--input-border)', borderRadius: 'var(--radius)', ...sBody, color: 'var(--ink)', background: 'var(--bg)', fontFamily: 'inherit' }}
         />
       </div>
 
@@ -1504,18 +1585,19 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
 
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <caption className="eos-sr-only">Basket items</caption>
           <thead>
             <tr>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>#</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Article Code</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Product Name</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Lead Time</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>Qty</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>List Price</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>Discount</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>Unit Buying Price</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>Total Buying Price</th>
-              <th style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }} aria-label="Actions" />
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>#</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Article Code</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Product Name</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'left', whiteSpace: 'nowrap' }}>Lead Time</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>Qty</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>List Price</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}>Discount</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>Unit Buying Price</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 18px', ...sBodyB, fontSize: 12.5, textAlign: 'right', whiteSpace: 'nowrap' }}>Total Buying Price</th>
+              <th scope="col" style={{ background: 'var(--ink-fill)', color: '#fff', padding: '14px 12px', ...sBodyB, fontSize: 12.5, textAlign: 'center', whiteSpace: 'nowrap' }}><span className="eos-sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -1546,7 +1628,7 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
               {formatPrice(buyingTotal, items[0]?.currency || 'EUR')}
             </span>
             {hasContract && (
-              <span style={{ ...sBody, color: 'var(--ink-3)', fontSize: 13 }}>List: {formatPrice(grand, items[0]?.currency || 'EUR')}</span>
+              <span style={{ ...sBody, color: 'var(--ink-3-text)', fontSize: 13 }}>List: {formatPrice(grand, items[0]?.currency || 'EUR')}</span>
             )}
           </div>
           <div style={{ ...sBody, color: 'var(--ink-2)' }}>
@@ -1579,7 +1661,7 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
                 ))}
               </div>
             )}
-            <button onClick={() => setSaveMenuOpen(v => !v)} className="om-stroke-btn"
+            <button ref={exportBtnRef} onClick={() => setSaveMenuOpen(v => !v)} className="om-stroke-btn" aria-haspopup="true" aria-expanded={saveMenuOpen}
               style={{ ...btnBase, display: 'flex', alignItems: 'center', gap: 8 }}>
               Export as…
               <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" style={{ transition: 'transform .15s ease', transform: saveMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)', flexShrink: 0 }}><path d="M6 9l6 6 6-6"/></svg>
@@ -1601,11 +1683,17 @@ function BasketTable({ items, onRemove, onQtyChange, onCopy, onClear, onUpdateAr
         selectedContract={selectedContract}
         onConfirm={async (fields, expandSuper) => { const fmt = exportPicker; await onExport(fmt, fields, expandSuper); setExportPicker(null); }}
         onCancel={() => setExportPicker(null)}
+        returnFocusTo={() => exportBtnRef.current}
       />
     )}
     {confirmClearOpen && (
       <ClearBasketConfirm
-        onConfirm={() => { onClear(); setConfirmClearOpen(false); }}
+        onConfirm={() => {
+          onClear(); setConfirmClearOpen(false);
+          announce('Basket cleared');
+          // The basket (and the button that opened the dialog) is gone; put focus somewhere useful.
+          window.setTimeout(() => document.getElementById('article-textarea')?.focus(), 0);
+        }}
         onCancel={() => setConfirmClearOpen(false)}
       />
     )}
@@ -1631,9 +1719,9 @@ function Footer() {
 /* ------------------------------------------------------------------ */
 function ErrorBanner({ message, onClose }: { message: string; onClose: () => void }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px', background: 'var(--red-soft)', color: 'var(--red)', border: '1px solid var(--red)', borderRadius: 'var(--radius)', marginBottom: 20 }}>
+    <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px', background: 'var(--red-soft)', color: 'var(--red-text)', border: '1px solid var(--red)', borderRadius: 'var(--radius)', marginBottom: 20 }}>
       <span style={{ ...sBodyB, flex: 1 }}>{message}</span>
-      <button onClick={onClose} aria-label="Dismiss" style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--red)', padding: 4 }}>
+      <button onClick={onClose} aria-label="Dismiss error" style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--red-text)', padding: 4 }}>
         <IconClose size={16} stroke={2} />
       </button>
     </div>
@@ -1644,9 +1732,9 @@ function ErrorBanner({ message, onClose }: { message: string; onClose: () => voi
 /*  TOAST                                                               */
 /* ------------------------------------------------------------------ */
 function Toast({ message, onDone }: { message: string; onDone: () => void }) {
-  useEffect(() => { const id = setTimeout(onDone, 2400); return () => clearTimeout(id); }, [onDone]);
+  useEffect(() => { const id = setTimeout(onDone, 6000); return () => clearTimeout(id); }, [onDone]);
   return (
-    <div style={{ position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)', background: 'var(--ink-fill)', color: '#fff', padding: '14px 22px', borderRadius: 'var(--radius)', ...sBody, zIndex: 80, boxShadow: 'var(--shadow-pop)', animation: 'toastIn .2s cubic-bezier(.4,0,.2,1)' }}>{message}</div>
+    <div role="status" aria-live="polite" style={{ position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)', background: 'var(--ink-fill)', color: '#fff', padding: '14px 22px', borderRadius: 'var(--radius)', ...sBody, zIndex: 80, boxShadow: 'var(--shadow-pop)', animation: 'toastIn .2s cubic-bezier(.4,0,.2,1)' }}>{message}</div>
   );
 }
 
@@ -1665,7 +1753,7 @@ export default function ImportPage() {
   const [pricingDate, setPricingDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   const onParsed = useCallback(({ items, error, needsMapping, sheetData }: FileParseEvent) => {
-    if (needsMapping && sheetData) { setFileError(null); setPendingSheet(sheetData); return; }
+    if (needsMapping && sheetData) { setFileError(null); setPendingSheet(sheetData); announce('Column mapping needed. Choose what each column contains.'); return; }
     setFileError(error || null);
     if (items?.length) basket.addItems(items);
   }, [basket]);
@@ -1673,6 +1761,12 @@ export default function ImportPage() {
   const onMappingConfirm = useCallback((mapped: ParsedItem[]) => {
     setPendingSheet(null);
     basket.addItems(mapped);
+    announce(`${mapped.length} article${mapped.length !== 1 ? 's' : ''} imported`);
+  }, [basket]);
+
+  const onPasteAdd = useCallback((items: ParsedItem[]) => {
+    basket.addItems(items);
+    announce(`${items.length} article${items.length !== 1 ? 's' : ''} added to basket`);
   }, [basket]);
 
   const onCreateOrder = useCallback(() => {
@@ -1753,7 +1847,6 @@ export default function ImportPage() {
         @keyframes toastIn   { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
         @keyframes spin      { to { transform: rotate(360deg); } }
         @keyframes pickerIn  { from { opacity: 0; transform: translate(-50%,-50%) scale(.97); } to { opacity: 1; transform: translate(-50%,-50%) scale(1); } }
-        button:focus-visible, a:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
         .om-dropzone[data-state="idle"]:hover { border-color: var(--brand) !important; background: var(--brand-soft) !important; }
         .om-iconplus:hover { background: var(--line); border-radius: var(--radius); }
         .om-stroke-btn:hover { background: var(--ink-fill) !important; color: #fff !important; }
@@ -1860,7 +1953,7 @@ export default function ImportPage() {
       <TopNav onMenu={() => setNavOpen(true)} basketCount={basket.items.length} />
       <NavDrawer open={navOpen} onClose={() => setNavOpen(false)} current="import" />
 
-      <main style={{ maxWidth: size.maxWidth, margin: '0 auto', padding: `0 ${size.pagePad}px 40px` }}>
+      <main id="main" tabIndex={-1} style={{ maxWidth: size.maxWidth, margin: '0 auto', padding: `0 ${size.pagePad}px 40px`, outline: 'none' }}>
         <PageHeader />
 
         <div style={{ marginTop: 24 }}>
@@ -1874,12 +1967,12 @@ export default function ImportPage() {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, paddingTop: 28 }}>
                 <span style={{ width: 1, flex: 1, background: 'var(--line)' }} />
-                <span style={{ ...sBodyB, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: 1, fontSize: 11 }}>or</span>
+                <span style={{ ...sBodyB, color: 'var(--ink-3-text)', textTransform: 'uppercase', letterSpacing: 1, fontSize: 11 }}>or</span>
                 <span style={{ width: 1, flex: 1, background: 'var(--line)' }} />
               </div>
               <div>
                 <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 }}>PASTE CODES</div>
-                <ArticleInput onAdd={basket.addItems} disabled={!!pendingSheet} />
+                <ArticleInput onAdd={onPasteAdd} disabled={!!pendingSheet} />
               </div>
             </div>
           )}
@@ -1913,6 +2006,7 @@ export default function ImportPage() {
       </main>
 
       <Footer />
+      <LiveRegion />
       {toast && <Toast message={toast} onDone={() => setToast(null)} />}
     </>
   );

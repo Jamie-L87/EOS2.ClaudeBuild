@@ -1,4 +1,5 @@
-import { Fragment, useEffect } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { AlphaBrand } from './AlphaBrand';
 import { useNavigate } from 'react-router-dom';
 import { IconClose, IconChevronRight, IconUpload, IconMail } from './Icons';
@@ -53,16 +54,16 @@ const NAV_ITEMS: Array<{
 export default function NavDrawer({ open, onClose, current }: NavDrawerProps) {
   const navigate = useNavigate();
 
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // Focus moves to the close button on open, Tab is trapped, Escape closes,
+  // and focus returns to the Menu button (the opener) on close.
+  const asideRef = useFocusTrap<HTMLElement>(open, { onEscape: onClose, initialFocus: () => closeRef.current });
+
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
     document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
-    };
-  }, [open, onClose]);
+    return () => { document.body.style.overflow = ''; };
+  }, [open]);
 
   return (
     <>
@@ -80,9 +81,11 @@ export default function NavDrawer({ open, onClose, current }: NavDrawerProps) {
       />
 
       <aside
+        ref={asideRef}
         role="dialog"
         aria-label="Navigation"
-        aria-modal="true"
+        aria-modal={open}
+        inert={!open}
         style={{
           position: 'fixed', top: 0, left: 0, bottom: 0,
           width: 360, maxWidth: '85vw',
@@ -104,6 +107,7 @@ export default function NavDrawer({ open, onClose, current }: NavDrawerProps) {
         }}>
           <AlphaBrand uppercase style={{ fontWeight: 700, letterSpacing: '0.05em', color: 'var(--brand-text)', fontSize: 18 }} />
           <button
+            ref={closeRef}
             onClick={onClose}
             aria-label="Close menu"
             className="om-iconplus"
@@ -122,7 +126,7 @@ export default function NavDrawer({ open, onClose, current }: NavDrawerProps) {
           padding: '20px 24px 8px',
           fontWeight: 700, letterSpacing: '0.06em',
           fontSize: 11, textTransform: 'uppercase',
-          color: 'var(--ink-3)',
+          color: 'var(--ink-3-text)',
         }}>
           Navigate
         </div>
@@ -133,7 +137,7 @@ export default function NavDrawer({ open, onClose, current }: NavDrawerProps) {
             return (
               <Fragment key={item.id}>
               {item.group && (
-                <div style={{ padding: '16px 4px 4px', fontWeight: 700, letterSpacing: '0.06em', fontSize: 11, textTransform: 'uppercase', color: 'var(--ink-3)' }}>
+                <div style={{ padding: '16px 4px 4px', fontWeight: 700, letterSpacing: '0.06em', fontSize: 11, textTransform: 'uppercase', color: 'var(--ink-3-text)' }}>
                   {item.group}
                 </div>
               )}

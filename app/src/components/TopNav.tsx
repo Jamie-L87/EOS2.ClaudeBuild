@@ -85,15 +85,46 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
 
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const avatarRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!userMenuOpen) return;
     const off = (e: MouseEvent) => { if (!userMenuRef.current?.contains(e.target as Node)) setUserMenuOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setUserMenuOpen(false); };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setUserMenuOpen(false);
+      avatarRef.current?.focus();
+    };
     document.addEventListener('mousedown', off);
     document.addEventListener('keydown', esc);
+    // Move focus onto the first menu item so the arrow keys work straight away.
+    userMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
     return () => { document.removeEventListener('mousedown', off); document.removeEventListener('keydown', esc); };
   }, [userMenuOpen]);
+
+  const onUserMenuKeyDown = (e: React.KeyboardEvent) => {
+    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (!keys.includes(e.key)) return;
+    const items = Array.from(userMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (items.length === 0) return;
+    e.preventDefault();
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'ArrowDown' ? (idx + 1) % items.length
+      : e.key === 'ArrowUp' ? (idx - 1 + items.length) % items.length
+      : e.key === 'Home' ? 0
+      : items.length - 1;
+    items[next].focus();
+  };
+
+  // Skip link: focus <main> on any page (pages own their <main>, so find it at click time).
+  const skipToMain = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const main = document.querySelector<HTMLElement>('main');
+    if (!main) return;
+    e.preventDefault();
+    if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
+    main.focus();
+    main.scrollIntoView();
+  };
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -141,6 +172,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
 
   return (
     <header style={styles.bar}>
+      <a href="#main" className="eos-skip-link" onClick={skipToMain}>Skip to main content</a>
       <div style={styles.menuGroup}>
         <button className="om-iconplus" style={styles.menuBtn} onClick={onMenu} aria-label="Open menu">
           <span style={styles.iconBox}><IconMenu size={20} stroke={1.6} /></span>
@@ -168,6 +200,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
                 onChange={(e) => { setDealerInput(e.target.value); setDealerEdited(true); }}
                 onKeyDown={(e) => { if (e.key === 'Escape') closeDealerMenu(null); }}
                 role="combobox"
+                aria-label="Dealer account"
                 aria-expanded={dealerMenuOpen}
                 aria-autocomplete="list"
                 aria-controls="dealer-listbox"
@@ -180,8 +213,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
               style={{ ...styles.dealerTrigger, ...styles.dealerTriggerClosed }}
               onClick={() => setDealerMenuOpen(true)}
               aria-haspopup="listbox"
-              aria-expanded={false}
-              aria-controls="dealer-listbox"
+              aria-expanded={dealerMenuOpen}
             >
               <span style={styles.dealerClosedText}>
                 <span style={styles.dealerText}>{dealerLabel(selectedDealer)}</span>
@@ -193,7 +225,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
             <div style={styles.dealerMenu} role="listbox" id="dealer-listbox">
               <div style={styles.dealerList}>
                 {filteredDealers.length === 0 && (
-                  <div style={{ ...sBody, color: 'var(--ink-3)', padding: '10px 16px' }}>No dealers match "{dealerInput}"</div>
+                  <div style={{ ...sBody, color: 'var(--ink-3-text)', padding: '10px 16px' }}>No dealers match "{dealerInput}"</div>
                 )}
                 {filteredDealers.map((d, i) => {
                   const isSelected = d.id === selectedDealer.id;
@@ -241,6 +273,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
         </button>
         <div ref={userMenuRef} style={{ position: 'relative' }}>
           <button
+            ref={avatarRef}
             style={{ ...styles.avatar, border: 'none', fontFamily: 'inherit' }}
             title="Stephanie Li"
             aria-label="User menu"
@@ -251,7 +284,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
             ME
           </button>
           {userMenuOpen && (
-            <div role="menu" style={styles.userMenu}>
+            <div role="menu" aria-label="User menu" style={styles.userMenu} onKeyDown={onUserMenuKeyDown}>
               <div style={styles.userMenuName}>Stephanie Li</div>
               <button role="menuitem" className="eos-dealer-item" style={styles.userMenuItem} onClick={() => { setUserMenuOpen(false); navigate('/preferences'); }}>
                 My Preferences
