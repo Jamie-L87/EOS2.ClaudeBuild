@@ -259,9 +259,15 @@ function SubmitChecklist({ items }: { items: ChecklistItem[] }) {
   );
 }
 
-function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onToggleDelivery, onClose }: {
+/** Lays two short fields side by side once the panel has expanded. */
+function FieldRow({ expanded, children }: { expanded: boolean; children: React.ReactNode }) {
+  return <div style={{ display: 'grid', gridTemplateColumns: expanded ? '1fr 1fr' : '1fr', gap: 14 }}>{children}</div>;
+}
+
+function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onToggleDelivery, onClose, expanded, onCollapse }: {
   order: OrderData; onUpdateMeta: (k: keyof OrderData, v: string | null) => void;
   checklist: ChecklistItem[]; deliveryOpen: boolean; onToggleDelivery: () => void; onClose: () => void;
+  expanded: boolean; onCollapse: () => void;
 }) {
   const [contactOpen, setContactOpen] = useState(false);
   const [salesOpen, setSalesOpen] = useState(false);
@@ -271,19 +277,31 @@ function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onTog
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 56, padding: '0 8px 0 16px', position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 1, borderBottom: '1px solid var(--line)' }}>
         <h2 style={{ ...sLargeB, margin: 0 }}>Order Details</h2>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        {expanded && (
+          <button onClick={onCollapse} className="om-primary-btn"
+            style={{ ...sBodyB, height: 36, padding: '0 16px', border: '2px solid var(--brand)', borderRadius: 'var(--radius)', background: 'var(--brand)', color: '#fff', cursor: 'pointer', fontFamily: 'inherit' }}>
+            Done
+          </button>
+        )}
         <button onClick={onClose} aria-label="Hide order details" className="om-row-action"
           style={{ width: 36, height: 36, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ink-2)', borderRadius: 'var(--radius)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconClose size={16} />
         </button>
+        </div>
       </div>
       <SubmitChecklist items={checklist} />
 
       <div style={{ borderTop: '1px solid var(--line)', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <PanelInput id="op-reference" label="Reference" required value={order.reference} onChange={(v) => onUpdateMeta('reference', v)} />
-        <PanelInput id="op-purchase-order" label="Purchase Order" required value={order.purchaseOrder} onChange={(v) => onUpdateMeta('purchaseOrder', v)} />
+        <FieldRow expanded={expanded}>
+          <PanelInput id="op-reference" label="Reference" required value={order.reference} onChange={(v) => onUpdateMeta('reference', v)} />
+          <PanelInput id="op-purchase-order" label="Purchase Order" required value={order.purchaseOrder} onChange={(v) => onUpdateMeta('purchaseOrder', v)} />
+        </FieldRow>
         <PanelSelect id="op-contract" label="Contract" required value={order.contract ?? null} options={CONTRACT_OPTIONS} onChange={(v) => onUpdateMeta('contract', v)} />
-        <PanelDate id="op-pricing-date" label="Pricing Date" value={order.pricingDate ?? null} onChange={(v) => onUpdateMeta('pricingDate', v)} />
-        <PanelSelect id="op-order-type" label="Order Type" value={order.orderType ?? 'Normal'} options={ORDER_TYPE_OPTIONS} onChange={(v) => onUpdateMeta('orderType', v)} />
+        <FieldRow expanded={expanded}>
+          <PanelDate id="op-pricing-date" label="Pricing Date" value={order.pricingDate ?? null} onChange={(v) => onUpdateMeta('pricingDate', v)} />
+          <PanelSelect id="op-order-type" label="Order Type" value={order.orderType ?? 'Normal'} options={ORDER_TYPE_OPTIONS} onChange={(v) => onUpdateMeta('orderType', v)} />
+        </FieldRow>
       </div>
 
       <PanelSection title="Delivery Address" note={deliveryDone ? 'Complete' : `${deliveryMissing.length} missing`} noteTone={deliveryDone ? 'ok' : 'todo'} open={deliveryOpen} onToggle={onToggleDelivery}>
@@ -303,10 +321,14 @@ function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onTog
         <PanelInput id="op-delivery-line2"   label="Address Line 2" value={order.deliveryLine2 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine2', v)} />
         <PanelInput id="op-delivery-line3"   label="Address Line 3" value={order.deliveryLine3 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine3', v)} />
         <PanelInput id="op-delivery-line4"   label="Address Line 4" value={order.deliveryLine4 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine4', v)} />
-        <PanelInput id="op-delivery-city"    label="City"           value={order.deliveryCity ?? null}     onChange={(v) => onUpdateMeta('deliveryCity', v)} />
-        <PanelInput id="op-delivery-county"  label="Region / State / County" required value={order.deliveryCounty ?? null} onChange={(v) => onUpdateMeta('deliveryCounty', v)} />
-        <PanelInput id="op-delivery-postcode" label="Postcode" required value={order.deliveryPostcode ?? null} onChange={(v) => onUpdateMeta('deliveryPostcode', v)} />
-        <PanelSelect id="op-delivery-country" label="Country" required value={order.deliveryCountry ?? null} options={COUNTRIES.map(c => ({ value: c.code, label: c.name }))} onChange={(v) => onUpdateMeta('deliveryCountry', v)} />
+        <FieldRow expanded={expanded}>
+          <PanelInput id="op-delivery-city"    label="City"           value={order.deliveryCity ?? null}     onChange={(v) => onUpdateMeta('deliveryCity', v)} />
+          <PanelInput id="op-delivery-county"  label="Region / State / County" required value={order.deliveryCounty ?? null} onChange={(v) => onUpdateMeta('deliveryCounty', v)} />
+        </FieldRow>
+        <FieldRow expanded={expanded}>
+          <PanelInput id="op-delivery-postcode" label="Postcode" required value={order.deliveryPostcode ?? null} onChange={(v) => onUpdateMeta('deliveryPostcode', v)} />
+          <PanelSelect id="op-delivery-country" label="Country" required value={order.deliveryCountry ?? null} options={COUNTRIES.map(c => ({ value: c.code, label: c.name }))} onChange={(v) => onUpdateMeta('deliveryCountry', v)} />
+        </FieldRow>
       </PanelSection>
 
       <PanelSection title="Contact" open={contactOpen} onToggle={() => setContactOpen(o => !o)}>
@@ -992,6 +1014,8 @@ export default function OrderDetailPage() {
   const [navOpen, setNavOpen] = useState(false);
   const [toast,   setToast]   = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
+  const [panelExpanded, setPanelExpanded] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
   const [deliveryOpen, setDeliveryOpen] = useState(true);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const issueCursor = useRef(0);
@@ -1167,6 +1191,24 @@ export default function OrderDetailPage() {
     setToast(`Draft ${order.orderNo} saved`);
   };
 
+  const collapsePanel = useCallback(() => {
+    setPanelExpanded(false);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && panelRef.current?.contains(active)) active.blur();
+  }, []);
+
+  // Escape collapses the expanded panel (unless it is just closing the address dropdown)
+  useEffect(() => {
+    if (!panelExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if ((e.target as HTMLElement | null)?.getAttribute?.('aria-expanded') === 'true') return;
+      collapsePanel();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [panelExpanded, collapsePanel]);
+
   const onSubmit = () => {
     if (!order) return;
     const updated = { ...order, status: 'Submitted' };
@@ -1224,16 +1266,27 @@ export default function OrderDetailPage() {
         </main>
 
         {panelOpen && (
-          <aside
-            aria-label="Order details"
-            style={{ width: 340, flexShrink: 0, position: 'sticky', top: size.navH, height: `calc(100vh - ${size.navH}px - 83px)`, overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
-          >
-            <OrderDetailsPanel
-              order={order} onUpdateMeta={updateMeta} checklist={checklist}
-              deliveryOpen={deliveryOpen} onToggleDelivery={() => setDeliveryOpen(o => !o)}
-              onClose={() => setPanelOpen(false)}
+          <>
+            {/* Placeholder keeps the page layout fixed while the panel grows over it */}
+            <div aria-hidden="true" style={{ width: 340, flexShrink: 0, alignSelf: 'stretch' }} />
+            <div
+              aria-hidden="true" onClick={collapsePanel}
+              style={{ position: 'fixed', inset: 0, zIndex: 49, background: 'var(--backdrop)', opacity: panelExpanded ? 1 : 0, pointerEvents: panelExpanded ? 'auto' : 'none', transition: 'opacity .2s ease' }}
             />
-          </aside>
+            <aside
+              ref={panelRef}
+              aria-label="Order details"
+              onFocus={(e) => { if (e.target.matches('input, select, textarea')) setPanelExpanded(true); }}
+              style={{ position: 'fixed', top: size.navH, right: 0, bottom: 83, zIndex: 50, width: panelExpanded ? 520 : 340, transition: 'width .2s ease, box-shadow .2s ease', boxShadow: panelExpanded ? 'var(--shadow-pop)' : 'none', maxWidth: '100vw', overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
+            >
+              <OrderDetailsPanel
+                order={order} onUpdateMeta={updateMeta} checklist={checklist}
+                deliveryOpen={deliveryOpen} onToggleDelivery={() => setDeliveryOpen(o => !o)}
+                onClose={() => { collapsePanel(); setPanelOpen(false); }}
+                expanded={panelExpanded} onCollapse={collapsePanel}
+              />
+            </aside>
+          </>
         )}
       </div>
 
