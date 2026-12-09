@@ -2,12 +2,11 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom';
 import './tokens.css';
-import { captureVariantFromUrl } from './hooks/useVariant';
 import { initTheme } from './services/theme';
 
 import ImportPage      from './pages/Import/Import';
 import OrderListPage   from './pages/OrderList/OrderList';
-import OrderDetailPage from './pages/OrderDetail/OrderDetailRoute';
+import OrderDetailPage from './pages/OrderDetail/OrderDetail';
 import CatalogueAccessAdminPage from './pages/CatalogueAccessAdmin/CatalogueAccessAdmin';
 import CatalogueGroupDetailPage from './pages/CatalogueGroupDetail/CatalogueGroupDetail';
 import CustomerGroupDetailPage from './pages/CustomerGroupDetail/CustomerGroupDetail';
@@ -29,7 +28,6 @@ const router = createBrowserRouter([
   { path: '/admin/preferences', element: <Navigate to="/preferences?tab=manage" replace /> },
 ]);
 
-captureVariantFromUrl();
 initTheme();
 
 createRoot(document.getElementById('root')!).render(
