@@ -175,7 +175,8 @@ function PanelInput({ id, label, value, required, placeholder, onChange }: {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <label htmlFor={id} style={fieldLabel}>{label}{required && <span style={{ color: 'var(--red)' }} aria-hidden="true"> *</span>}</label>
       <input
-        id={id} className="om-field" value={v} placeholder={placeholder ?? ''}
+        id={id} name={id} className="om-field" value={v} placeholder={placeholder ?? ''}
+        autoComplete="eos-no-autofill"
         onChange={(e) => setV(e.target.value)}
         onBlur={() => { const n = v.trim() || null; if (n !== (value ?? null)) onChange(n); }}
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
@@ -192,7 +193,7 @@ function PanelSelect({ id, label, value, options, required, onChange }: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <label htmlFor={id} style={fieldLabel}>{label}{required && <span style={{ color: 'var(--red)' }} aria-hidden="true"> *</span>}</label>
-      <select id={id} className="om-field" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} style={{ ...fieldBox, border: `2px solid ${missing ? 'var(--red)' : 'var(--ink)'}` }}>
+      <select id={id} name={id} autoComplete="off" className="om-field" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} style={{ ...fieldBox, border: `2px solid ${missing ? 'var(--red)' : 'var(--ink)'}` }}>
         <option value="">{required ? 'Select...' : 'Not set'}</option>
         {options.map(o => {
           const opt = typeof o === 'string' ? { value: o, label: o } : o;
