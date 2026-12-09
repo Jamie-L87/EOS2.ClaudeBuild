@@ -1,24 +1,24 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import TopNav from '../../components/TopNav';
 import NavDrawer from '../../components/NavDrawer';
 import {
   IconChevronRight, IconSearch, IconClose, IconPlus, IconMinus,
-  IconCopy, IconTrash, IconEdit, IconChevronDown,
+  IconCopy, IconTrash, IconChevronDown, IconCheck,
 } from '../../components/Icons';
 import { validateItem } from '../../services/validation';
-import { COUNTRIES } from '../../data/countries';
-import { missingDelivery } from '../../data/deliveryAddress';
 import { getPricingCurrency } from '../../services/accountStore';
 import { pricingCurrency } from '../../data/currency';
 import type { SuperChild } from '../../data/superProducts';
 import { loadDetail, upsert } from '../../services/orderStore';
 import type { StoredOrder } from '../../services/orderStore';
 import { CONTRACTS, PRODUCT_LINE_PLCS, getContractDiscount } from '../../data/contracts';
+import { COUNTRIES } from '../../data/countries';
+import { missingDelivery } from '../../data/deliveryAddress';
+import { computeDeliveryCharges, formatDeliveryDate, mockLeadTime } from '../../data/delivery';
+import DeliveryModal from './DeliveryModal';
 import { t, size } from '../../tokens';
 import DeliveryAddressLookup from '../../components/DeliveryAddressLookup';
-import DeliveryModal from './DeliveryModal';
-import { formatDeliveryDate } from '../../data/delivery';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -41,8 +41,11 @@ interface OrderLine {
   superChildren?: SuperChild[] | null;
   lineStatus?: string;
   leadTime?: { min: number; max: number; label: string; days: number };
-  promiseDate?: string | null;
   _explodedSuper?: Record<string, unknown>;
+  /** Freshly added blank line, opened straight into the code field */
+  isNew?: boolean;
+  /** ISO date chosen in the Promise Dates & Delivery Charges screen; blank until then */
+  promiseDate?: string | null;
 }
 
 interface OrderData {
@@ -71,6 +74,7 @@ interface OrderData {
   contactEmail?: string | null;
   contactTelephone?: string | null;
   pricingDate?: string | null;
+  /** Promise dates that have a timed delivery slot added */
   timedDeliveries?: string[];
 }
 
@@ -88,21 +92,6 @@ const ORDER_TYPE_OPTIONS = ['Normal', 'Direct', 'Showroom', 'MockUp', 'FOC', 'Sw
 const CCY: Record<string, string> = { GBP: '£', EUR: '€', USD: '$' };
 function fmt(n: number, c = 'EUR') {
   return (CCY[c] ?? c + ' ') + Number(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-/* ------------------------------------------------------------------ */
-/*  Lead time helpers                                                   */
-/* ------------------------------------------------------------------ */
-const LEAD_TIMES: Record<string, { min: number; max: number }> = {
-  AERON: { min: 30, max: 40 }, COSM: { min: 20, max: 30 }, SAYL: { min: 15, max: 25 },
-  EMBODY: { min: 40, max: 50 }, LINO: { min: 20, max: 30 }, ZEPH: { min: 25, max: 35 },
-  CAPER: { min: 20, max: 30 }, PRONTA: { min: 10, max: 20 }, CIVIC_TABLES: { min: 30, max: 40 },
-  DEFAULT: { min: 20, max: 40 },
-};
-
-function mockLeadTime(productLine: string | null) {
-  const spec = (productLine && LEAD_TIMES[productLine]) || LEAD_TIMES.DEFAULT;
-  return { min: spec.min, max: spec.max, label: `${spec.max}`, days: spec.max };
 }
 
 /* ------------------------------------------------------------------ */
@@ -138,211 +127,198 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+
 /* ------------------------------------------------------------------ */
-/*  HEADER FIELD                                                        */
+/*  SUMMARY BAR                                                         */
 /* ------------------------------------------------------------------ */
-function HeaderField({ label, value, placeholder, readonly, badge, required, onChange }: {
-  label: string; value: string | null; placeholder?: string; readonly?: boolean;
-  badge?: boolean; required?: boolean; onChange?: (v: string | null) => void;
+function SummaryStat({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+      <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>{label}</div>
+      {children}
+    </div>
+  );
+}
+
+function OrderSummaryBar({ order, total, deliveryTotal }: { order: OrderData; total: number; deliveryTotal: number }) {
+  const units = order.lines.reduce((s, l) => s + l.qty, 0);
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 40, padding: '20px 0 16px', borderBottom: '1px solid var(--line)', flexWrap: 'wrap' }}>
+      <SummaryStat label="Status"><StatusBadge status={order.status} /></SummaryStat>
+      <SummaryStat label="Order Placed"><div style={{ ...sBodyB, color: 'var(--ink)' }}>{order.orderPlaced}</div></SummaryStat>
+      <SummaryStat label="HM Order Number"><div style={{ ...sBodyB, color: 'var(--ink-3)' }}>—</div></SummaryStat>
+      <div style={{ marginLeft: 'auto', padding: '4px 0 4px 24px', borderLeft: '1px solid var(--line)', minWidth: 240 }}>
+        <div style={{ ...sBody, color: 'var(--ink-2)', marginBottom: 4 }}>Total Order Value</div>
+        <div style={{ fontWeight: 700, fontSize: 32, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums', lineHeight: 1 }}>{fmt(total, order.currency)}</div>
+        <div style={{ ...sBody, color: 'var(--ink-3)', marginTop: 6 }}>
+          {order.lines.length} line{order.lines.length !== 1 ? 's' : ''} · {units} unit{units !== 1 ? 's' : ''}
+          {deliveryTotal > 0 && ` · incl. ${fmt(deliveryTotal, order.currency)} delivery`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  ORDER DETAILS PANEL (side panel)                                    */
+/* ------------------------------------------------------------------ */
+const fieldLabel = { ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 };
+const fieldBox = { ...sBody, height: 40, boxSizing: 'border-box' as const, width: '100%', padding: '0 10px', borderRadius: 'var(--radius)', background: 'var(--bg)', color: 'var(--ink)', fontFamily: 'inherit' };
+
+function PanelInput({ id, label, value, required, placeholder, onChange }: {
+  id: string; label: string; value: string | null; required?: boolean; placeholder?: string; onChange: (v: string | null) => void;
 }) {
-  const [editing, setEditing] = useState(false);
   const [v, setV] = useState(value ?? '');
   useEffect(() => setV(value ?? ''), [value]);
-
-  const display   = value || placeholder || '—';
-  const isMissing = !value && !readonly;
-  const showRequired = required && !value && !readonly;
-
-  if (readonly) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-        <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>{label}</div>
-        {badge ? <StatusBadge status={value ?? ''} /> : <div style={{ ...sBodyB, color: 'var(--ink)' }}>{display}</div>}
-      </div>
-    );
-  }
-
+  const missing = !!required && !value;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>{label}</div>
-        {showRequired && <span style={{ color: 'var(--red)', fontSize: 13, lineHeight: 1 }} aria-hidden="true">*</span>}
-      </div>
-      {editing ? (
-        <input
-          autoFocus value={v}
-          id={`hf-${label.toLowerCase().replace(/\s+/g, '-')}`}
-          name={`hf-${label.toLowerCase().replace(/\s+/g, '-')}`}
-          onChange={(e) => setV(e.target.value)}
-          onBlur={() => { onChange?.(v.trim() || null); setEditing(false); }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
-            if (e.key === 'Escape') { setV(value ?? ''); setEditing(false); }
-          }}
-          style={{ ...sBodyB, color: 'var(--ink)', border: `2px solid ${showRequired ? 'var(--red)' : 'var(--brand)'}`, borderRadius: 4, padding: '6px 8px', margin: '-6px -8px', outline: 'none', background: 'var(--bg)', maxWidth: 240, fontFamily: 'inherit' }}
-        />
-      ) : (
-        <button
-          onClick={() => setEditing(true)}
-          className="om-header-edit"
-          style={{ ...sBodyB, color: showRequired ? 'var(--red)' : isMissing ? 'var(--ink-3)' : 'var(--ink)', border: 'none', background: 'transparent', padding: 0, textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'inherit' }}>
-          <span>{showRequired ? 'Required' : display}</span>
-          <IconEdit size={12} stroke={1.7} style={{ opacity: 0.5 }} />
-        </button>
-      )}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <label htmlFor={id} style={fieldLabel}>{label}{required && <span style={{ color: 'var(--red)' }} aria-hidden="true"> *</span>}</label>
+      <input
+        id={id} className="om-field" value={v} placeholder={placeholder ?? ''}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => { const n = v.trim() || null; if (n !== (value ?? null)) onChange(n); }}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        style={{ ...fieldBox, border: `2px solid ${missing ? 'var(--red)' : 'var(--ink)'}` }}
+      />
     </div>
   );
 }
 
-/* ------------------------------------------------------------------ */
-/*  HEADER SELECT FIELD                                                 */
-/* ------------------------------------------------------------------ */
-function HeaderSelectField({ label, value, options, onChange }: {
-  label: string; value: string | null; options: Array<string | { value: string; label: string }>;
-  onChange?: (v: string | null) => void;
+function PanelSelect({ id, label, value, options, required, onChange }: {
+  id: string; label: string; value: string | null; options: Array<string | { value: string; label: string }>; required?: boolean; onChange: (v: string | null) => void;
 }) {
+  const missing = !!required && !value;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-      <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>{label}</div>
-      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-        <select
-          value={value ?? ''}
-          onChange={(e) => onChange?.(e.target.value || null)}
-          className="om-header-select"
-          style={{ ...sBodyB, color: value ? 'var(--ink)' : 'var(--ink-3)', border: 'none', background: 'transparent', padding: 0, paddingRight: 20, cursor: 'pointer', appearance: 'none', WebkitAppearance: 'none', fontFamily: 'inherit', outline: 'none' }}
-        >
-          <option value="">Not set</option>
-          {options.map(o => { const opt = typeof o === 'string' ? { value: o, label: o } : o; return <option key={opt.value} value={opt.value}>{opt.label}</option>; })}
-        </select>
-        <span style={{ position: 'absolute', right: 0, pointerEvents: 'none', color: 'var(--ink-3)', display: 'flex', alignItems: 'center' }}>
-          <IconChevronDown size={12} stroke={2} />
-        </span>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <label htmlFor={id} style={fieldLabel}>{label}{required && <span style={{ color: 'var(--red)' }} aria-hidden="true"> *</span>}</label>
+      <select id={id} className="om-field" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} style={{ ...fieldBox, border: `2px solid ${missing ? 'var(--red)' : 'var(--ink)'}` }}>
+        <option value="">{required ? 'Select...' : 'Not set'}</option>
+        {options.map(o => {
+          const opt = typeof o === 'string' ? { value: o, label: o } : o;
+          return <option key={opt.value} value={opt.value}>{opt.label}</option>;
+        })}
+      </select>
     </div>
   );
 }
 
-/* ------------------------------------------------------------------ */
-/*  HEADER DATE FIELD                                                   */
-/* ------------------------------------------------------------------ */
-function HeaderDateField({ label, value, onChange }: {
-  label: string; value: string | null; onChange?: (v: string | null) => void;
+function PanelDate({ id, label, value, onChange }: {
+  id: string; label: string; value: string | null; onChange: (v: string | null) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const display = value
-    ? new Date(value + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-    : '—';
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-      <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>{label}</div>
-      {editing ? (
-        <input
-          type="date"
-          autoFocus
-          value={value ?? ''}
-          onChange={(e) => onChange?.(e.target.value || null)}
-          onBlur={() => setEditing(false)}
-          style={{ ...sBodyB, color: 'var(--ink)', border: '2px solid var(--brand)', borderRadius: 4, padding: '6px 8px', margin: '-6px -8px', outline: 'none', background: 'var(--bg)', fontFamily: 'inherit' }}
-        />
-      ) : (
-        <button
-          onClick={() => setEditing(true)}
-          className="om-header-edit"
-          style={{ ...sBodyB, color: value ? 'var(--ink)' : 'var(--ink-3)', border: 'none', background: 'transparent', padding: 0, textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'inherit' }}>
-          <span>{display}</span>
-          <IconEdit size={12} stroke={1.7} style={{ opacity: 0.5 }} />
-        </button>
-      )}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <label htmlFor={id} style={fieldLabel}>{label}</label>
+      <input id={id} type="date" className="om-field" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} style={{ ...fieldBox, border: '2px solid var(--strong)' }} />
     </div>
   );
 }
 
-
-/* ------------------------------------------------------------------ */
-/*  ORDER HEADER                                                        */
-/* ------------------------------------------------------------------ */
-function OrderHeader({ order, total, onUpdateMeta }: {
-  order: OrderData; total: number; onUpdateMeta: (k: keyof OrderData, v: string | null) => void;
+function PanelSection({ title, note, noteTone, open, onToggle, children }: {
+  title: string; note?: string; noteTone?: 'ok' | 'todo'; open: boolean; onToggle: () => void; children: React.ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
-
   return (
-    <div style={{ borderBottom: '1px solid var(--line)', paddingBottom: expanded ? 24 : 0 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 32, padding: '20px 0 16px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '18px 32px' }}>
-          <HeaderField label="Reference"      value={order.reference}     placeholder="Required" required onChange={(v) => onUpdateMeta('reference', v)} />
-          <HeaderField label="Purchase Order" value={order.purchaseOrder} placeholder="Not set"  onChange={(v) => onUpdateMeta('purchaseOrder', v)} />
-          <HeaderField label="Order Placed"    value={order.orderPlaced}  readonly />
-          <HeaderField label="HM Order Number" value={null}               readonly />
-          <HeaderField label="Status"          value={order.status}       readonly badge />
-        </div>
-        <div style={{ padding: '16px 24px', borderLeft: '1px solid var(--line)', minWidth: 240, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-          <div style={{ ...sBody, color: 'var(--ink-2)', marginBottom: 4 }}>Total Order Value</div>
-          <div style={{ fontWeight: 700, fontSize: 32, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums', lineHeight: 1 }}>{fmt(total, order.currency)}</div>
-          <div style={{ ...sBody, color: 'var(--ink-3)', marginTop: 6 }}>
-            {order.lines.length} line{order.lines.length !== 1 ? 's' : ''} · {order.lines.reduce((s, l) => s + l.qty, 0)} unit{order.lines.reduce((s, l) => s + l.qty, 0) !== 1 ? 's' : ''}
-          </div>
-        </div>
-      </div>
-
-      <button
-        onClick={() => setExpanded(e => !e)}
-        className="om-expand-toggle"
-        style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', border: 'none', borderTop: '1px solid var(--line)', background: 'var(--bg-soft)', cursor: 'pointer', padding: '0 4px', height: 44, ...sLargeB, color: 'var(--brand-text)', fontFamily: 'inherit', transition: 'background .15s ease' }}
-      >
-        <span>Order Details</span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', transition: 'transform .2s ease', transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)' }}>
-          <IconChevronDown size={16} stroke={2} />
+    <div style={{ borderTop: '1px solid var(--line)' }}>
+      <button onClick={onToggle} aria-expanded={open} className="om-expand-toggle"
+        style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', border: 'none', background: 'transparent', cursor: 'pointer', padding: '0 16px', height: 44, ...sBodyB, color: 'var(--ink)', fontFamily: 'inherit' }}>
+        <span>{title}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+          {note && <span style={{ ...sBody, fontSize: 12, color: noteTone === 'todo' ? 'var(--red)' : 'var(--green)' }}>{note}</span>}
+          <span style={{ display: 'inline-flex', transition: 'transform .2s ease', transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}><IconChevronDown size={14} stroke={2} /></span>
         </span>
       </button>
+      {open && <div style={{ padding: '4px 16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>{children}</div>}
+    </div>
+  );
+}
 
-      {expanded && (
-        <div style={{ paddingTop: 20, animation: 'slideDown .2s ease' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '20px 64px' }}>
-            <div style={{ gridColumn: '1 / -1' }}>
-              <DeliveryAddressLookup onFill={(addr) => {
-                onUpdateMeta('companyName',      addr.companyName || null);
-                onUpdateMeta('deliveryLine1',    addr.line1       || null);
-                onUpdateMeta('deliveryLine2',    addr.line2       || null);
-                onUpdateMeta('deliveryLine3',    addr.line3       || null);
-                onUpdateMeta('deliveryLine4',    addr.line4       || null);
-                onUpdateMeta('deliveryCity',     addr.city        || null);
-                onUpdateMeta('deliveryCounty',   addr.county      || null);
-                onUpdateMeta('deliveryPostcode', addr.postcode    || null);
-                if (COUNTRIES.some(c => c.code === addr.countryCode)) onUpdateMeta('deliveryCountry', addr.countryCode);
-              }} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-              <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>Delivery Address</div>
-              <HeaderField label="Company Name"   value={order.companyName ?? null}      placeholder="Not set" onChange={(v) => onUpdateMeta('companyName', v)} />
-              <HeaderField label="Address Line 1" value={order.deliveryLine1 ?? null}    placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryLine1', v)} />
-              <HeaderField label="Address Line 2" value={order.deliveryLine2 ?? null}    placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryLine2', v)} />
-              <HeaderField label="Address Line 3" value={order.deliveryLine3 ?? null}    placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryLine3', v)} />
-              <HeaderField label="Address Line 4" value={order.deliveryLine4 ?? null}    placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryLine4', v)} />
-              <HeaderField label="City"           value={order.deliveryCity ?? null}     placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryCity', v)} />
-              <HeaderField label="County"         value={order.deliveryCounty ?? null}   placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryCounty', v)} />
-              <HeaderField label="Postcode"       value={order.deliveryPostcode ?? null} placeholder="Not set" onChange={(v) => onUpdateMeta('deliveryPostcode', v)} />
-              <HeaderSelectField label="Country" value={order.deliveryCountry ?? null} options={COUNTRIES.map(c => ({ value: c.code, label: c.name }))} onChange={(v) => onUpdateMeta('deliveryCountry', v)} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-              <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>Contact</div>
-              <HeaderField label="Contact Name"      value={order.contactName ?? null}      placeholder="Not set" onChange={(v) => onUpdateMeta('contactName', v)} />
-              <HeaderField label="Contact Email"     value={order.contactEmail ?? null}     placeholder="Not set" onChange={(v) => onUpdateMeta('contactEmail', v)} />
-              <HeaderField label="Contact Telephone" value={order.contactTelephone ?? null} placeholder="Not set" onChange={(v) => onUpdateMeta('contactTelephone', v)} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-              <div style={{ ...sBodyB, color: 'var(--ink-2)', fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.6 }}>Order Details</div>
-              <HeaderField       label="Purchase Order"  value={order.purchaseOrder ?? null} placeholder="Not set" onChange={(v) => onUpdateMeta('purchaseOrder', v)} />
-              <HeaderSelectField label="Order Type"      value={order.orderType ?? null}     options={ORDER_TYPE_OPTIONS} onChange={(v) => onUpdateMeta('orderType', v)} />
-              <HeaderSelectField label="Contract"        value={order.contract ?? null}      options={CONTRACT_OPTIONS} onChange={(v) => onUpdateMeta('contract', v)} />
-              <HeaderSelectField label="HM Sales Person" value={order.hmSalesPerson ?? null} options={HM_SALES_PERSONS} onChange={(v) => onUpdateMeta('hmSalesPerson', v)} />
-              <HeaderField       label="Sales Person"    value={order.salesPerson ?? null}   placeholder="Not set" onChange={(v) => onUpdateMeta('salesPerson', v)} />
-              <HeaderDateField   label="Pricing Date"    value={order.pricingDate ?? null}   onChange={(v) => onUpdateMeta('pricingDate', v)} />
-            </div>
-          </div>
-        </div>
-      )}
+interface ChecklistItem { key: string; label: string; done: boolean; detail?: string; onClick: () => void }
+
+function SubmitChecklist({ items }: { items: ChecklistItem[] }) {
+  const left = items.filter(i => !i.done).length;
+  return (
+    <div style={{ padding: 16 }}>
+      <div style={{ ...sLargeB, color: left === 0 ? 'var(--green)' : 'var(--ink)', marginBottom: 10 }}>
+        {left === 0 ? 'Ready to submit' : `${left} thing${left !== 1 ? 's' : ''} left before you can submit`}
+      </div>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {items.map(i => (
+          <li key={i.key}>
+            <button onClick={i.onClick} className="om-check-item"
+              style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 10, padding: '8px 6px', border: 'none', background: 'transparent', cursor: 'pointer', textAlign: 'left', borderRadius: 'var(--radius)', ...sBody, color: i.done ? 'var(--ink-2)' : 'var(--ink)', fontFamily: 'inherit' }}>
+              <span aria-hidden="true" style={{ width: 18, height: 18, borderRadius: 9, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: `2px solid ${i.done ? 'var(--green)' : 'var(--red)'}`, background: i.done ? 'var(--green)' : 'var(--bg)', color: '#fff' }}>
+                {i.done && <IconCheck size={10} stroke={3} />}
+              </span>
+              <span style={{ flex: 1 }}>{i.label}</span>
+              {i.detail && !i.done && <span style={{ ...sBody, fontSize: 12, color: 'var(--red)' }}>{i.detail}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onToggleDelivery, onClose }: {
+  order: OrderData; onUpdateMeta: (k: keyof OrderData, v: string | null) => void;
+  checklist: ChecklistItem[]; deliveryOpen: boolean; onToggleDelivery: () => void; onClose: () => void;
+}) {
+  const [contactOpen, setContactOpen] = useState(false);
+  const [salesOpen, setSalesOpen] = useState(false);
+  const deliveryMissing = missingDelivery(order);
+  const deliveryDone = deliveryMissing.length === 0;
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 56, padding: '0 8px 0 16px', position: 'sticky', top: 0, background: 'var(--bg)', zIndex: 1, borderBottom: '1px solid var(--line)' }}>
+        <h2 style={{ ...sLargeB, margin: 0 }}>Order Details</h2>
+        <button onClick={onClose} aria-label="Hide order details" className="om-row-action"
+          style={{ width: 36, height: 36, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ink-2)', borderRadius: 'var(--radius)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+          <IconClose size={16} />
+        </button>
+      </div>
+      <SubmitChecklist items={checklist} />
+
+      <div style={{ borderTop: '1px solid var(--line)', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <PanelInput id="op-reference" label="Reference" required value={order.reference} onChange={(v) => onUpdateMeta('reference', v)} />
+        <PanelInput id="op-purchase-order" label="Purchase Order" required value={order.purchaseOrder} onChange={(v) => onUpdateMeta('purchaseOrder', v)} />
+        <PanelSelect id="op-contract" label="Contract" required value={order.contract ?? null} options={CONTRACT_OPTIONS} onChange={(v) => onUpdateMeta('contract', v)} />
+        <PanelDate id="op-pricing-date" label="Pricing Date" value={order.pricingDate ?? null} onChange={(v) => onUpdateMeta('pricingDate', v)} />
+        <PanelSelect id="op-order-type" label="Order Type" value={order.orderType ?? 'Normal'} options={ORDER_TYPE_OPTIONS} onChange={(v) => onUpdateMeta('orderType', v)} />
+      </div>
+
+      <PanelSection title="Delivery Address" note={deliveryDone ? 'Complete' : `${deliveryMissing.length} missing`} noteTone={deliveryDone ? 'ok' : 'todo'} open={deliveryOpen} onToggle={onToggleDelivery}>
+        <DeliveryAddressLookup onFill={(addr) => {
+          onUpdateMeta('companyName',      addr.companyName || null);
+          onUpdateMeta('deliveryLine1',    addr.line1       || null);
+          onUpdateMeta('deliveryLine2',    addr.line2       || null);
+          onUpdateMeta('deliveryLine3',    addr.line3       || null);
+          onUpdateMeta('deliveryLine4',    addr.line4       || null);
+          onUpdateMeta('deliveryCity',     addr.city        || null);
+          onUpdateMeta('deliveryCounty',   addr.county      || null);
+          onUpdateMeta('deliveryPostcode', addr.postcode    || null);
+          if (COUNTRIES.some(c => c.code === addr.countryCode)) onUpdateMeta('deliveryCountry', addr.countryCode);
+        }} />
+        <PanelInput id="op-company-name"     label="Company Name"   value={order.companyName ?? null}      onChange={(v) => onUpdateMeta('companyName', v)} />
+        <PanelInput id="op-delivery-line1"   label="Address Line 1" required value={order.deliveryLine1 ?? null} onChange={(v) => onUpdateMeta('deliveryLine1', v)} />
+        <PanelInput id="op-delivery-line2"   label="Address Line 2" value={order.deliveryLine2 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine2', v)} />
+        <PanelInput id="op-delivery-line3"   label="Address Line 3" value={order.deliveryLine3 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine3', v)} />
+        <PanelInput id="op-delivery-line4"   label="Address Line 4" value={order.deliveryLine4 ?? null}    onChange={(v) => onUpdateMeta('deliveryLine4', v)} />
+        <PanelInput id="op-delivery-city"    label="City"           value={order.deliveryCity ?? null}     onChange={(v) => onUpdateMeta('deliveryCity', v)} />
+        <PanelInput id="op-delivery-county"  label="Region / State / County" required value={order.deliveryCounty ?? null} onChange={(v) => onUpdateMeta('deliveryCounty', v)} />
+        <PanelInput id="op-delivery-postcode" label="Postcode" required value={order.deliveryPostcode ?? null} onChange={(v) => onUpdateMeta('deliveryPostcode', v)} />
+        <PanelSelect id="op-delivery-country" label="Country" required value={order.deliveryCountry ?? null} options={COUNTRIES.map(c => ({ value: c.code, label: c.name }))} onChange={(v) => onUpdateMeta('deliveryCountry', v)} />
+      </PanelSection>
+
+      <PanelSection title="Contact" open={contactOpen} onToggle={() => setContactOpen(o => !o)}>
+        <PanelInput id="op-contact-name"      label="Contact Name"      value={order.contactName ?? null}      onChange={(v) => onUpdateMeta('contactName', v)} />
+        <PanelInput id="op-contact-email"     label="Contact Email"     value={order.contactEmail ?? null}     onChange={(v) => onUpdateMeta('contactEmail', v)} />
+        <PanelInput id="op-contact-telephone" label="Contact Telephone" value={order.contactTelephone ?? null} onChange={(v) => onUpdateMeta('contactTelephone', v)} />
+      </PanelSection>
+
+      <PanelSection title="Sales" open={salesOpen} onToggle={() => setSalesOpen(o => !o)}>
+        <PanelSelect id="op-hm-sales-person" label="HM Sales Person" value={order.hmSalesPerson ?? null} options={HM_SALES_PERSONS} onChange={(v) => onUpdateMeta('hmSalesPerson', v)} />
+        <PanelInput  id="op-sales-person"    label="Sales Person"    value={order.salesPerson ?? null}   onChange={(v) => onUpdateMeta('salesPerson', v)} />
+      </PanelSection>
     </div>
   );
 }
@@ -358,9 +334,9 @@ const DETAIL_TABS: Array<{ id: DetailTab; label: string }> = [
   { id: 'history',   label: 'History' },
 ];
 
-function TabStrip({ active, onChange }: { active: DetailTab; onChange: (t: DetailTab) => void }) {
+function TabStrip({ active, onChange, right }: { active: DetailTab; onChange: (t: DetailTab) => void; right?: React.ReactNode }) {
   return (
-    <div style={{ display: 'flex', borderBottom: '1px solid var(--line)', marginBottom: 24, marginTop: 8 }}>
+    <div style={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--line)', marginBottom: 24, marginTop: 8 }}>
       {DETAIL_TABS.map(tab => {
         const isActive = tab.id === active;
         return (
@@ -370,6 +346,7 @@ function TabStrip({ active, onChange }: { active: DetailTab; onChange: (t: Detai
           </button>
         );
       })}
+      {right && <div style={{ marginLeft: 'auto' }}>{right}</div>}
     </div>
   );
 }
@@ -537,7 +514,7 @@ function IconExplode({ size: s = 18 }: { size?: number }) {
 const LINE_COLS = '28px 36px minmax(200px, 1.5fr) minmax(140px, 1.4fr) 100px 100px 80px 110px 140px 72px 110px 110px 76px';
 
 function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd, onUpdate, onDuplicate, onDelete, onExplode, onOpenDelivery, isSuper, expanded, onToggleExpand }: {
-  line: OrderLine; idx: number; lineNum: number | 'SP'; currency: string; orderPlaced: string;
+  line: OrderLine; idx: number; lineNum: number | 'SP'; currency: string;
   isDragging: boolean; isOver: boolean;
   onDragStart: () => void; onDragOver: (e: React.DragEvent) => void;
   onDragLeave: () => void; onDrop: (e: React.DragEvent) => void; onDragEnd: () => void;
@@ -545,13 +522,14 @@ function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onD
   onDuplicate: () => void; onDelete: () => void; onExplode: () => void; onOpenDelivery: () => void;
   isSuper: boolean; expanded: boolean; onToggleExpand: () => void;
 }) {
-  const [editingCode, setEditingCode] = useState(false);
+  const [editingCode, setEditingCode] = useState(!!line.isNew);
   const [codeVal, setCodeVal] = useState('');
   const combined = line.articleCode + (line.featureString ? ' ' + line.featureString : '');
 
-  const startEdit = () => { setCodeVal(line.articleCode === 'NEW-LINE' ? '' : combined); setEditingCode(true); };
+  const startEdit = () => { setCodeVal(combined); setEditingCode(true); };
   const saveEdit  = () => {
     const v  = codeVal.trim();
+    if (!v && line.isNew) { onDelete(); return; }
     if (v && v !== combined) {
       const sp = v.indexOf(' ');
       const articleCode   = sp > 0 ? v.slice(0, sp) : v;
@@ -567,8 +545,9 @@ function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onD
         validationError:  result.error,
         isSuper:        !!result.isSuper,
         superChildren:  result.superChildren ?? null,
+        isNew: false,
       });
-    }
+    } else if (line.isNew) onUpdate({ isNew: false });
     setEditingCode(false);
   };
 
@@ -584,6 +563,7 @@ function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onD
 
   return (
     <div
+      id={`line-${line.id}`}
       className="om-line-row"
       data-dragging={isDragging}
       data-over={isOver}
@@ -622,7 +602,8 @@ function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onD
           <input autoFocus value={codeVal}
             onChange={(e) => setCodeVal(e.target.value)}
             onBlur={saveEdit}
-            onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEditingCode(false); }}
+            placeholder="Article code and features"
+            onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') { if (line.isNew) onDelete(); else setEditingCode(false); } }}
             style={{ width: '100%', height: 36, border: '2px solid var(--brand)', borderRadius: 4, padding: '0 10px', ...sBody, color: 'var(--ink)', outline: 'none', fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace' }}
           />
         ) : (
@@ -704,7 +685,7 @@ function LineRow({ line, lineNum, currency, isDragging, isOver, onDragStart, onD
 /*  LINE BLOCK (wraps row + super children)                             */
 /* ------------------------------------------------------------------ */
 function LineBlock(props: {
-  line: OrderLine; idx: number; lineNum: number | 'SP'; currency: string; orderPlaced: string;
+  line: OrderLine; idx: number; lineNum: number | 'SP'; currency: string;
   isDragging: boolean; isOver: boolean;
   onDragStart: () => void; onDragOver: (e: React.DragEvent) => void;
   onDragLeave: () => void; onDrop: (e: React.DragEvent) => void; onDragEnd: () => void;
@@ -727,15 +708,15 @@ function LineBlock(props: {
 /* ------------------------------------------------------------------ */
 /*  ORDER LINES TABLE                                                   */
 /* ------------------------------------------------------------------ */
-function OrderLinesTable({ lines, currency, orderPlaced, query, setQuery, onUpdateLine, onUpdateChild, onDuplicate, onDelete, onExplode, onReorder, onAddLine, onOpenDelivery }: {
-  lines: OrderLine[]; currency: string; orderPlaced: string;
+function OrderLinesTable({ lines, currency, query, setQuery, invalidCount, undatedCount, onJumpToIssue, onOpenDelivery, onUpdateLine, onUpdateChild, onDuplicate, onDelete, onExplode, onReorder, onAddLine }: {
+  lines: OrderLine[]; currency: string;
+  invalidCount: number; undatedCount: number; onJumpToIssue: () => void; onOpenDelivery: () => void;
   query: string; setQuery: (v: string) => void;
   onUpdateLine: (id: string, patch: Partial<OrderLine>) => void;
   onUpdateChild: (lineId: string, childId: string, patch: Partial<SuperChild>) => void;
   onDuplicate: (id: string) => void; onDelete: (id: string) => void; onExplode: (id: string) => void;
-  onReorder: (from: number, to: number) => void; onAddLine: () => void; onOpenDelivery: () => void;
+  onReorder: (from: number, to: number) => void; onAddLine: () => void;
 }) {
-  const undatedCount = lines.filter(l => l.validationStatus === 'passed' && !l.promiseDate).length;
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
@@ -789,14 +770,25 @@ function OrderLinesTable({ lines, currency, orderPlaced, query, setQuery, onUpda
         </button>
       </div>
 
-      <div style={{ border: '1px solid var(--line)', borderRadius: 'var(--radius)', overflow: 'hidden', background: 'var(--bg)' }}>
+      {invalidCount > 0 && (
+        <div role="status" style={{ ...sBody, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 16px', marginBottom: 16, borderRadius: 'var(--radius)', background: 'var(--err-bg)', color: 'var(--err-text)' }}>
+          <span>{invalidCount} line{invalidCount !== 1 ? 's' : ''} need{invalidCount === 1 ? 's' : ''} attention. They are marked in red where they are, so your line order is untouched.</span>
+          <button onClick={onJumpToIssue} className="om-stroke-btn"
+            style={{ ...sBodyB, height: 36, padding: '0 14px', border: '2px solid var(--err-text)', borderRadius: 'var(--radius)', background: 'transparent', color: 'var(--err-text)', cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}>
+            Go to next
+          </button>
+        </div>
+      )}
+
+      <div style={{ border: '1px solid var(--line)', borderRadius: 'var(--radius)', overflowX: 'auto', background: 'var(--bg)' }}>
+        <div style={{ minWidth: 1302 }}>
         <div style={{ display: 'grid', gridTemplateColumns: LINE_COLS, background: 'var(--ink-fill)', minHeight: size.rowH, alignItems: 'stretch' }}>
           {[{ label: '', w: '40px' }, { label: '#', w: '48px' },
             { label: 'Article Code', w: '' }, { label: 'Short Description', w: '' },
             { label: 'Qty', align: 'center' }, { label: 'List Price', align: 'right' },
             { label: 'Discount', align: 'right' }, { label: 'Unit Buying', align: 'right' },
             { label: 'Total Buying', align: 'right' }, { label: 'Lead Time', align: 'center' },
-            { label: 'Delivery Date', w: '' }, { label: 'Status', w: '' },
+            { label: 'Promise Date', w: '' }, { label: 'Status', w: '' },
             { label: 'Actions', align: 'center' }
           ].map((h) => (
             <div key={h.label} style={{ padding: '0 16px', display: 'flex', alignItems: 'center', color: '#fff', ...sBodyB, fontSize: 12.5, whiteSpace: 'nowrap', justifyContent: h.align === 'right' ? 'flex-end' : h.align === 'center' ? 'center' : 'flex-start' }}>
@@ -814,7 +806,7 @@ function OrderLinesTable({ lines, currency, orderPlaced, query, setQuery, onUpda
           filtered.map((line, idx) => (
             <LineBlock
               key={line.id}
-              line={line} idx={idx} lineNum={lineNumMap.get(line.id) ?? idx + 1} currency={currency} orderPlaced={orderPlaced}
+              line={line} idx={idx} lineNum={lineNumMap.get(line.id) ?? idx + 1} currency={currency}
               isDragging={dragIdx === idx}
               isOver={overIdx === idx && dragIdx !== null && dragIdx !== idx}
               onDragStart={() => setDragIdx(idx)}
@@ -823,14 +815,15 @@ function OrderLinesTable({ lines, currency, orderPlaced, query, setQuery, onUpda
               onDrop={(e) => { e.preventDefault(); if (dragIdx !== null && dragIdx !== idx) onReorder(dragIdx, idx); setDragIdx(null); setOverIdx(null); }}
               onDragEnd={() => { setDragIdx(null); setOverIdx(null); }}
               onUpdate={(patch) => onUpdateLine(line.id, patch)}
-              onOpenDelivery={onOpenDelivery}
               onUpdateChild={(childId, patch) => onUpdateChild(line.id, childId, patch)}
               onDuplicate={() => onDuplicate(line.id)}
               onDelete={() => onDelete(line.id)}
               onExplode={() => onExplode(line.id)}
+              onOpenDelivery={onOpenDelivery}
             />
           ))
         )}
+        </div>
       </div>
     </div>
   );
@@ -839,8 +832,8 @@ function OrderLinesTable({ lines, currency, orderPlaced, query, setQuery, onUpda
 /* ------------------------------------------------------------------ */
 /*  ACTION BAR                                                          */
 /* ------------------------------------------------------------------ */
-function ActionBar({ canSubmit, missingMeta, onSaveDraft, onSubmit, onCancel, total, currency }: {
-  canSubmit: boolean; missingMeta: string[];
+function ActionBar({ canSubmit, missingMeta, invalidCount, onSaveDraft, onSubmit, onCancel, total, currency }: {
+  canSubmit: boolean; missingMeta: string[]; invalidCount: number;
   onSaveDraft: () => void; onSubmit: () => void; onCancel: () => void;
   total: number; currency: string;
 }) {
@@ -852,12 +845,13 @@ function ActionBar({ canSubmit, missingMeta, onSaveDraft, onSubmit, onCancel, to
         <div style={{ fontWeight: 700, fontSize: 20, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{fmt(total, currency)}</div>
       </div>
       <div style={{ flex: 1, paddingLeft: 32, ...sBody, color: missingMeta.length ? 'var(--amber)' : 'var(--ink-2)' }}>
-        {missingMeta.length > 0
-          ? `Missing for submission: ${missingMeta.join(', ')}. ${missingMeta.includes('Promise Dates') ? 'Set dates with Promise Dates & Delivery' : 'Complete in Order Details'}${missingMeta.includes('Promise Dates') && missingMeta.length > 1 ? ' and Order Details' : ''}.`
-          : (!canSubmit ? 'Resolve invalid lines before submitting.' : null)}
+        {[
+          missingMeta.length > 0 ? `Still needed to submit: ${missingMeta.join(', ')}` : null,
+          invalidCount > 0 ? `${invalidCount} line${invalidCount !== 1 ? 's' : ''} to fix` : (!canSubmit && missingMeta.length === 0 ? 'Add at least one line' : null),
+        ].filter(Boolean).join('. ')}
       </div>
       <div style={{ display: 'flex', gap: 12 }}>
-        <button onClick={onCancel}    className="om-stroke-btn" style={{ ...sLargeB, height: 50, padding: '0 18px', border: '2px solid var(--strong)', borderRadius: 'var(--radius)', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', transition: 'background .15s ease, color .15s ease', fontFamily: 'inherit' }}>Cancel</button>
+        <button onClick={onCancel}    className="om-stroke-btn" style={{ ...sLargeB, height: 50, padding: '0 18px', border: '2px solid var(--strong)', borderRadius: 'var(--radius)', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', transition: 'background .15s ease, color .15s ease', fontFamily: 'inherit' }}>Close</button>
         <button onClick={onSaveDraft} className="om-stroke-btn" style={{ ...sLargeB, height: 50, padding: '0 18px', border: '2px solid var(--strong)', borderRadius: 'var(--radius)', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', transition: 'background .15s ease, color .15s ease', fontFamily: 'inherit' }}>Save Draft</button>
         <button onClick={onSubmit} disabled={!ready} className="om-primary-btn"
           style={{ ...sLargeB, height: 50, padding: '0 28px', border: `2px solid ${ready ? 'var(--brand)' : 'var(--line)'}`, borderRadius: 'var(--radius)', background: ready ? 'var(--brand)' : 'var(--line)', color: ready ? '#fff' : 'var(--ink-3)', cursor: ready ? 'pointer' : 'not-allowed', transition: 'background .15s ease', fontFamily: 'inherit' }}>
@@ -885,8 +879,10 @@ const CSS = `
   .om-tab-strip:hover[data-active="false"] { color: var(--ink); }
   .om-header-edit:hover { color: var(--brand-text) !important; }
   .om-header-select:hover { color: var(--brand-text) !important; }
-  .om-promise-btn:hover { color: var(--brand-text) !important; }
   .om-expand-toggle:hover { background: var(--line) !important; }
+  .om-field:focus { outline: none; border-color: var(--brand) !important; box-shadow: 0 0 0 4px rgba(226,45,0,0.08); }
+  .om-check-item:hover { background: var(--bg-soft) !important; }
+  .om-promise-btn:hover { color: var(--brand-text) !important; }
   .om-stroke-btn:hover { background: var(--ink-fill); color: #fff; }
   .om-primary-btn:not(:disabled):hover { background: var(--brand-hover) !important; border-color: var(--brand-hover) !important; }
   .om-line-row:hover { background: var(--bg-soft); }
@@ -923,9 +919,10 @@ function toStored(o: OrderData): StoredOrder {
     companyName: o.companyName,
     deliveryLine1: o.deliveryLine1, deliveryLine2: o.deliveryLine2,
     deliveryLine3: o.deliveryLine3, deliveryLine4: o.deliveryLine4,
-    deliveryCity: o.deliveryCity, deliveryCounty: o.deliveryCounty, deliveryPostcode: o.deliveryPostcode, deliveryCountry: o.deliveryCountry,
+    deliveryCity: o.deliveryCity, deliveryCounty: o.deliveryCounty, deliveryPostcode: o.deliveryPostcode,
+    deliveryCountry: o.deliveryCountry, timedDeliveries: o.timedDeliveries,
     contactName: o.contactName, contactEmail: o.contactEmail, contactTelephone: o.contactTelephone,
-    pricingDate: o.pricingDate, timedDeliveries: o.timedDeliveries,
+    pricingDate: o.pricingDate,
   };
 }
 
@@ -946,7 +943,7 @@ function applyContract(order: OrderData, contractName: string): OrderData {
   };
 }
 
-/** An order straight from the basket holds the contract id; convert it so the order opens with the contract and its discounts. */
+/** An order straight from the basket holds the contract id; convert it so the order opens priced. */
 function hydrateOrder(o: OrderData): OrderData {
   const byId = o.contract ? CONTRACTS.find(c => c.id === o.contract) : null;
   return byId ? applyContract(o, byId.name) : o;
@@ -994,7 +991,10 @@ export default function OrderDetailPage() {
   const [query,   setQuery]   = useState('');
   const [navOpen, setNavOpen] = useState(false);
   const [toast,   setToast]   = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [deliveryOpen, setDeliveryOpen] = useState(true);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const issueCursor = useRef(0);
 
   useEffect(() => {
     // 1. Passed via React Router state
@@ -1016,20 +1016,7 @@ export default function OrderDetailPage() {
     setOrder(o => {
       if (!o) return o;
       const updated = { ...o, [key]: value };
-      if (key === 'contract' && value) {
-        const contract = CONTRACTS.find(c => c.name === value);
-        if (contract) {
-          updated.lines = updated.lines.map(line => {
-            if (!line.productLine) return line;
-            const plcMeta = PRODUCT_LINE_PLCS[line.productLine];
-            if (!plcMeta) return line;
-            const discount = getContractDiscount(contract, plcMeta.plc);
-            if (discount === null) return line;
-            return { ...line, discount };
-          });
-        }
-      }
-      return updated;
+      return key === 'contract' && value ? applyContract(updated, value) : updated;
     });
   }, []);
   const updateLine  = useCallback((id: string, patch: Partial<OrderLine>) => setOrder(o => o ? { ...o, lines: o.lines.map(l => l.id === id ? { ...l, ...patch } : l) } : o), []);
@@ -1087,23 +1074,14 @@ export default function OrderDetailPage() {
   }, []);
 
   const addLine = useCallback(() => {
+    const id = `l-${Math.random().toString(36).slice(2, 9)}`;
     setOrder(o => o ? { ...o, lines: [...o.lines, {
-      id: `l-${Math.random().toString(36).slice(2, 9)}`, articleCode: 'NEW-LINE', featureString: '',
+      id, articleCode: '', featureString: '',
       productName: null, productLine: null, qty: 1, listPrice: 0, discount: 0, currency: o.currency,
-      validationStatus: 'failed', validationError: "This product isn't available in your catalogues.",
+      validationStatus: 'pending', isNew: true,
     }] } : o);
-    setToast('Line added — click the code to edit');
+    setTimeout(() => document.getElementById(`line-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
   }, []);
-
-  const total = useMemo(() => {
-    if (!order) return 0;
-    return order.lines.reduce((s, l) => {
-      const listP = l.isSuper && Array.isArray(l.superChildren)
-        ? l.superChildren.reduce((cs, c) => cs + (c.listPrice || 0) * (c.qty || 1), 0)
-        : l.listPrice;
-      return s + listP * (1 - (l.discount || 0) / 100) * l.qty;
-    }, 0);
-  }, [order]);
 
   const setPromiseDate = useCallback((lineId: string, date: string | null) => {
     setOrder(o => o ? { ...o, lines: o.lines.map(l => l.id === lineId ? { ...l, promiseDate: date } : l) } : o);
@@ -1117,7 +1095,27 @@ export default function OrderDetailPage() {
     });
   }, []);
 
+  const linesTotal = useMemo(() => {
+    if (!order) return 0;
+    return order.lines.reduce((s, l) => {
+      const listP = l.isSuper && Array.isArray(l.superChildren)
+        ? l.superChildren.reduce((cs, c) => cs + (c.listPrice || 0) * (c.qty || 1), 0)
+        : l.listPrice;
+      return s + listP * (1 - (l.discount || 0) / 100) * l.qty;
+    }, 0);
+  }, [order]);
+
+  const delivery = useMemo(
+    () => order ? computeDeliveryCharges(order.lines.filter(l => l.validationStatus === 'passed'), order.currency, linesTotal, order.timedDeliveries ?? []) : null,
+    [order, linesTotal],
+  );
+  const deliveryTotal = delivery?.total ?? 0;
+  const total = linesTotal + deliveryTotal;
+
   const allPassed   = order != null && order.lines.length > 0 && order.lines.every(l => l.validationStatus === 'passed');
+  const undatedCount = order ? order.lines.filter(l => l.validationStatus === 'passed' && !l.promiseDate).length : 0;
+  const deliveryMissing = order ? missingDelivery(order) : [];
+  // What is needed to submit. None of this blocks Save Draft.
   const missingMeta = useMemo(() => {
     if (!order) return [];
     const out: string[] = [];
@@ -1130,11 +1128,43 @@ export default function OrderDetailPage() {
     return out;
   }, [order]);
 
+  const invalidCount = order ? order.lines.filter(l => l.validationStatus === 'failed').length : 0;
+
+  const focusField = (fieldId: string, opensDelivery = false) => {
+    setPanelOpen(true);
+    if (opensDelivery) setDeliveryOpen(true);
+    setTimeout(() => {
+      const el = document.getElementById(fieldId);
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el?.focus({ preventScroll: true });
+    }, 60);
+  };
+
+  const jumpToIssue = () => {
+    if (!order) return;
+    const bad = order.lines.filter(l => l.validationStatus === 'failed');
+    if (!bad.length) return;
+    const target = bad[issueCursor.current % bad.length];
+    issueCursor.current += 1;
+    setTab('lines');
+    setQuery('');
+    setTimeout(() => document.getElementById(`line-${target.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
+  };
+
+  const checklist: ChecklistItem[] = order ? [
+    { key: 'reference', label: 'Reference', done: !!order.reference, detail: 'Required', onClick: () => focusField('op-reference') },
+    { key: 'po', label: 'Purchase Order', done: !!order.purchaseOrder, detail: 'Required', onClick: () => focusField('op-purchase-order') },
+    { key: 'contract', label: 'Contract', done: !!order.contract, detail: 'Required', onClick: () => focusField('op-contract') },
+    { key: 'delivery', label: 'Delivery address', done: deliveryMissing.length === 0, detail: deliveryMissing.map(d => d.label).join(', '), onClick: () => focusField(deliveryMissing[0]?.fieldId ?? 'op-delivery-line1', true) },
+    { key: 'lines', label: 'Order lines', done: allPassed, detail: invalidCount > 0 ? `${invalidCount} to fix` : 'Add a line', onClick: invalidCount > 0 ? jumpToIssue : () => setTab('lines') },
+    { key: 'promise', label: 'Promise dates', done: allPassed && undatedCount === 0, detail: undatedCount > 0 ? `${undatedCount} to date` : 'Needs valid lines', onClick: () => setDeliveryModalOpen(true) },
+  ] : [];
+  const todoCount = order ? [!!order.reference, !!order.purchaseOrder, !!order.contract, deliveryMissing.length === 0, allPassed, allPassed && undatedCount === 0].filter(done => !done).length : 0;
+
   const onSaveDraft = () => {
     if (!order) return;
-    if (!order.reference) { setToast('A Reference is required before saving.'); return; }
     upsert(toStored(order));
-    setToast(`Order ${order.orderNo} saved`);
+    setToast(`Draft ${order.orderNo} saved`);
   };
 
   const onSubmit = () => {
@@ -1148,7 +1178,7 @@ export default function OrderDetailPage() {
 
   const onCancel = () => {
     if (!order) return;
-    if (window.confirm('Cancel this order? Unsaved changes will be lost.')) {
+    if (window.confirm('Leave this order? Changes since your last Save Draft will be lost. The draft itself stays in your orders.')) {
       navigate('/orders');
     }
   };
@@ -1161,27 +1191,54 @@ export default function OrderDetailPage() {
       <TopNav onMenu={() => setNavOpen(true)} />
       <NavDrawer open={navOpen} onClose={() => setNavOpen(false)} current="orders" />
 
-      <main style={{ maxWidth: size.maxWidth, margin: '0 auto', padding: `0 ${size.pagePad}px 24px` }}>
-        <Breadcrumb orderNo={order.orderNo} />
-        <OrderHeader order={order} total={total} onUpdateMeta={updateMeta} />
-        <TabStrip active={tab} onChange={setTab} />
-
-        {tab === 'lines' ? (
-          <OrderLinesTable
-            lines={order.lines} currency={order.currency} orderPlaced={order.orderPlaced}
-            query={query} setQuery={setQuery}
-            onUpdateLine={updateLine} onUpdateChild={updateChild}
-            onDuplicate={duplicateLine} onDelete={deleteLine}
-            onExplode={explodeLine} onReorder={reorderLines} onAddLine={addLine}
-            onOpenDelivery={() => setDeliveryModalOpen(true)}
+      <div style={{ display: 'flex', alignItems: 'flex-start' }}>
+        <main style={{ flex: 1, minWidth: 0, maxWidth: size.maxWidth, margin: '0 auto', padding: `0 ${size.pagePad}px 24px` }}>
+          <Breadcrumb orderNo={order.orderNo} />
+          <OrderSummaryBar order={order} total={total} deliveryTotal={deliveryTotal} />
+          <TabStrip
+            active={tab} onChange={setTab}
+            right={
+              !panelOpen ? (
+                <button onClick={() => setPanelOpen(true)} className="om-stroke-btn"
+                  style={{ ...sBodyB, height: 36, padding: '0 14px', border: '2px solid var(--strong)', borderRadius: 'var(--radius)', background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 8, fontFamily: 'inherit' }}>
+                  Show order details
+                  {todoCount > 0 && <span style={{ ...sBodyB, fontSize: 11, background: 'var(--red)', color: 'var(--on-red)', borderRadius: 999, padding: '2px 7px' }}>{todoCount}</span>}
+                </button>
+              ) : undefined
+            }
           />
-        ) : (
-          <ComingSoon tab={tab} />
+
+          {tab === 'lines' ? (
+            <OrderLinesTable
+              lines={order.lines} currency={order.currency}
+              query={query} setQuery={setQuery}
+              invalidCount={invalidCount} undatedCount={undatedCount} onJumpToIssue={jumpToIssue}
+              onOpenDelivery={() => setDeliveryModalOpen(true)}
+              onUpdateLine={updateLine} onUpdateChild={updateChild}
+              onDuplicate={duplicateLine} onDelete={deleteLine}
+              onExplode={explodeLine} onReorder={reorderLines} onAddLine={addLine}
+            />
+          ) : (
+            <ComingSoon tab={tab} />
+          )}
+        </main>
+
+        {panelOpen && (
+          <aside
+            aria-label="Order details"
+            style={{ width: 340, flexShrink: 0, position: 'sticky', top: size.navH, height: `calc(100vh - ${size.navH}px - 83px)`, overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
+          >
+            <OrderDetailsPanel
+              order={order} onUpdateMeta={updateMeta} checklist={checklist}
+              deliveryOpen={deliveryOpen} onToggleDelivery={() => setDeliveryOpen(o => !o)}
+              onClose={() => setPanelOpen(false)}
+            />
+          </aside>
         )}
-      </main>
+      </div>
 
       <ActionBar
-        canSubmit={allPassed} missingMeta={missingMeta}
+        canSubmit={allPassed} missingMeta={missingMeta} invalidCount={invalidCount}
         total={total} currency={order.currency}
         onSaveDraft={onSaveDraft} onSubmit={onSubmit} onCancel={onCancel}
       />
@@ -1189,7 +1246,7 @@ export default function OrderDetailPage() {
       {deliveryModalOpen && (
         <DeliveryModal
           lines={order.lines} currency={order.currency} orderPlaced={order.orderPlaced}
-          linesTotal={total} timedDeliveries={order.timedDeliveries ?? []}
+          linesTotal={linesTotal} timedDeliveries={order.timedDeliveries ?? []}
           onSetPromiseDate={setPromiseDate} onToggleTimed={toggleTimedDelivery}
           onClose={() => setDeliveryModalOpen(false)}
         />

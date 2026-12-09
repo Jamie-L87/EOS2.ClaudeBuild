@@ -28,7 +28,6 @@ import { validateItem } from '../../services/validation';
 import type { ValidationResult } from '../../services/validation';
 import { ACCOUNT_CHANGED_EVENT, getPricingCurrency } from '../../services/accountStore';
 import type { StoredOrder } from '../../services/orderStore';
-import { useVariant } from '../../hooks/useVariant';
 
 /* ------------------------------------------------------------------ */
 /*  Token shorthands                                                    */
@@ -814,7 +813,7 @@ function BasketRow({ item, lineNum, onRemove, onQtyChange, onCopy, onUpdateArtic
                 </div>
                 {status === 'failed' && item.validationError && (
                   <div style={{ ...sBody, fontSize: 12, color: 'var(--red)', marginTop: 4 }}>{item.validationError}</div>
-                )}
+        )}
               </div>
               <button onClick={startEdit} aria-label="Edit code" className="om-row-action" style={rowActionStyle}>
                 <IconEdit size={14} stroke={1.7} />
@@ -941,7 +940,6 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
   onConfirm: (fields: ExtraFieldKey[], expandSuper: boolean) => Promise<void>;
   onCancel: () => void;
 }) {
-  const variant = useVariant('exportPreview');
   const [selected, setSelected] = useState<Set<ExtraFieldKey>>(new Set());
   const [expandSuper, setExpandSuper] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -972,7 +970,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
     );
   };
 
-  /* Picker sections — shared between variant A (full-width) and variant B (left panel) */
+  /* Picker sections — left panel of the export dialog */
   const pickerSections = (
     <>
       {/* Always included */}
@@ -1037,7 +1035,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
     </>
   );
 
-  /* Preview table — rendered live in variant B right panel */
+  /* Preview table — rendered live in the right panel */
   const previewTable = (
     <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
       <colgroup>
@@ -1112,7 +1110,7 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
         position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%,-50%)',
         zIndex: 301, background: 'var(--bg)', border: '2px solid var(--black)',
         borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-pop)',
-        width: variant === 'b' ? 1060 : 520,
+        width: 1060,
         maxWidth: 'calc(100vw - 32px)',
         animation: 'pickerIn .14s cubic-bezier(.4,0,.2,1)',
       }}>
@@ -1135,8 +1133,8 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
               <div style={{ ...sBody, color: 'var(--ink-2)', fontSize: 13 }}>Retrieving additional product information. This may take a moment.</div>
             </div>
           </div>
-        ) : variant === 'b' ? (
-          /* ── Variant B: two-panel layout with live preview ── */
+        ) : (
+          /* Two-panel layout with live preview */
           <>
             <div style={{ display: 'flex', borderTop: '1px solid var(--line)' }}>
               {/* Left: picker */}
@@ -1162,17 +1160,6 @@ function ExportFieldPicker({ format, hasSuperProducts, hasContract, items, selec
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, padding: '16px 24px' }}>
               {btnCancel}
               {btnConfirm('Download')}
-            </div>
-          </>
-        ) : (
-          /* ── Variant A: single-panel picker ── */
-          <>
-            <div style={{ height: 1, background: 'var(--line)', margin: '0 24px' }} />
-            {pickerSections}
-            <div style={{ height: 1, background: 'var(--line)' }} />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, padding: '16px 24px' }}>
-              {btnCancel}
-              {btnConfirm(`Generate Export${selected.size > 0 ? ` (+${selected.size})` : ''}`)}
             </div>
           </>
         )}
