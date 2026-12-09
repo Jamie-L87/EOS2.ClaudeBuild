@@ -1277,7 +1277,7 @@ export default function OrderDetailPage() {
               ref={panelRef}
               aria-label="Order details"
               onFocus={(e) => { if (e.target.matches('input, select, textarea')) setPanelExpanded(true); }}
-              style={{ position: 'fixed', top: size.navH, right: 0, bottom: 83, zIndex: 50, width: panelExpanded ? 520 : 340, transition: 'width .2s ease, box-shadow .2s ease', boxShadow: panelExpanded ? 'var(--shadow-pop)' : 'none', maxWidth: '100vw', overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
+              style={{ position: 'fixed', top: size.navH, right: 0, bottom: panelExpanded ? 0 : 83, zIndex: 50, width: panelExpanded ? 520 : 340, transition: 'width .2s ease, bottom .2s ease, box-shadow .2s ease', boxShadow: panelExpanded ? 'var(--shadow-pop)' : 'none', maxWidth: '100vw', overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
             >
               <OrderDetailsPanel
                 order={order} onUpdateMeta={updateMeta} checklist={checklist}
