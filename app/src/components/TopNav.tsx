@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { t, size } from '../tokens';
 import {
   IconMenu, IconChevronDown,
-  IconMail, IconHelp, IconBasket,
+  IconMail, IconHelp, IconCart,
 } from './Icons';
 import { CUSTOMERS, toDealerCode, customerSearchText, wildcardIncludes } from '../data/catalogueAccess';
 import type { CustomerRecord } from '../data/catalogueAccess';
@@ -147,7 +147,7 @@ export default function TopNav({ onMenu, basketCount: basketCountProp }: TopNavP
           <span style={{ ...sLargeM, color: 'var(--menu-text)' }}>Menu</span>
         </button>
         <button className="om-iconplus" style={styles.iconBtn} aria-label={basketCount > 0 ? `Basket — ${basketCount} item${basketCount !== 1 ? 's' : ''}` : 'Basket'} onClick={() => { if (pathname !== '/') navigate('/'); }}>
-          <IconBasket size={20} stroke={1.6} />
+          <IconCart size={20} stroke={1.6} />
           {basketCount > 0 && (
             <span style={styles.badge}>{basketCount > 99 ? '99+' : basketCount}</span>
           )}

@@ -133,11 +133,11 @@ export const IconFilter = (p: IconProps) => (
     <path d="M4 5h16l-6 8v6l-4-2v-4z" />
   </Icon>
 );
-export const IconBasket = (p: IconProps) => (
+export const IconCart = (p: IconProps) => (
   <Icon {...p}>
-    <path d="M7 8l-3 13h16L17 8z" />
-    <path d="M9 8l2-5M15 8l-2-5" />
-    <path d="M10 13v4M14 13v4" />
+    <path d="M2 3h3l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L20 7H6" />
+    <circle cx="9.5" cy="19.5" r="1.5" />
+    <circle cx="17" cy="19.5" r="1.5" />
   </Icon>
 );
 export const IconEdit = (p: IconProps) => (
