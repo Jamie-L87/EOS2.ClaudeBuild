@@ -861,7 +861,7 @@ function ActionBar({ canSubmit, missingMeta, invalidCount, onSaveDraft, onSubmit
 }) {
   const ready = canSubmit && missingMeta.length === 0;
   return (
-    <div style={{ position: 'sticky', bottom: 0, background: 'var(--bg)', borderTop: '1px solid var(--line)', padding: '16px 40px', display: 'flex', alignItems: 'center', gap: 24, boxShadow: '0 -2px 12px rgba(0,0,0,0.04)', zIndex: 20 }}>
+    <div data-eos-actionbar style={{ position: 'sticky', bottom: 0, background: 'var(--bg)', borderTop: '1px solid var(--line)', padding: '16px 40px', display: 'flex', alignItems: 'center', gap: 24, boxShadow: '0 -2px 12px rgba(0,0,0,0.04)', zIndex: 20 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ ...sBody, color: 'var(--ink-2)' }}>Total Order Value</div>
         <div style={{ fontWeight: 700, fontSize: 20, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{fmt(total, currency)}</div>
@@ -1208,6 +1208,19 @@ export default function OrderDetailPage() {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [panelExpanded, collapsePanel]);
+
+  // While the panel is expanded the rest of the page is disabled: no clicks, no tabbing, no scrolling
+  useEffect(() => {
+    if (!panelExpanded) return;
+    const targets = Array.from(document.querySelectorAll<HTMLElement>('header, main, [data-eos-actionbar]'));
+    targets.forEach(el => el.setAttribute('inert', ''));
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      targets.forEach(el => el.removeAttribute('inert'));
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [panelExpanded]);
 
   const onSubmit = () => {
     if (!order) return;
