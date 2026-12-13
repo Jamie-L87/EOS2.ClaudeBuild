@@ -349,40 +349,15 @@ function OrderDetailsPanel({ order, onUpdateMeta, checklist, deliveryOpen, onTog
 /* ------------------------------------------------------------------ */
 /*  TAB STRIP                                                           */
 /* ------------------------------------------------------------------ */
-type DetailTab = 'lines' | 'documents' | 'history';
-
-const DETAIL_TABS: Array<{ id: DetailTab; label: string }> = [
-  { id: 'lines',     label: 'Order Lines' },
-  { id: 'documents', label: 'Documents' },
-  { id: 'history',   label: 'History' },
-];
-
-function TabStrip({ active, onChange, right }: { active: DetailTab; onChange: (t: DetailTab) => void; right?: React.ReactNode }) {
+/* Documents and History tabs are removed for now; only Order Lines remains. */
+function TabStrip({ right }: { right?: React.ReactNode }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--line)', marginBottom: 24, marginTop: 8 }}>
-      {DETAIL_TABS.map(tab => {
-        const isActive = tab.id === active;
-        return (
-          <button key={tab.id} onClick={() => onChange(tab.id)} className="om-tab-strip" data-active={isActive}
-            style={{ ...sLargeB, border: 'none', background: 'transparent', cursor: 'pointer', padding: '14px 24px', color: isActive ? 'var(--brand-text)' : 'var(--ink-2)', borderBottom: isActive ? '2px solid var(--brand)' : '2px solid transparent', marginBottom: -1, transition: 'color .15s ease, border-color .15s ease', fontFamily: 'inherit' }}>
-            {tab.label}
-          </button>
-        );
-      })}
+      <div
+        style={{ ...sLargeB, padding: '14px 24px', color: 'var(--brand-text)', borderBottom: '2px solid var(--brand)', marginBottom: -1, fontFamily: 'inherit' }}>
+        Order Lines
+      </div>
       {right && <div style={{ marginLeft: 'auto' }}>{right}</div>}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/*  COMING SOON PLACEHOLDER                                             */
-/* ------------------------------------------------------------------ */
-function ComingSoon({ tab }: { tab: string }) {
-  const titles: Record<string, string> = { documents: 'Documents', history: 'History' };
-  return (
-    <div style={{ padding: '80px 24px', textAlign: 'center', border: '1px dashed var(--line)', borderRadius: 'var(--radius)', background: 'var(--bg-soft)' }}>
-      <div style={{ ...sLargeB, color: 'var(--ink)', marginBottom: 6 }}>{titles[tab] ?? tab} — coming soon</div>
-      <div style={{ ...sBody, color: 'var(--ink-2)' }}>Switch to <strong>Order Lines</strong> to manage line items.</div>
     </div>
   );
 }
@@ -899,7 +874,6 @@ function Toast({ message, onDone }: { message: string; onDone: () => void }) {
 /*  CSS                                                                 */
 /* ------------------------------------------------------------------ */
 const CSS = `
-  .om-tab-strip:hover[data-active="false"] { color: var(--ink); }
   .om-header-edit:hover { color: var(--brand-text) !important; }
   .om-header-select:hover { color: var(--brand-text) !important; }
   .om-expand-toggle:hover { background: var(--line) !important; }
@@ -1010,7 +984,6 @@ export default function OrderDetailPage() {
   const { id }    = useParams<{ id: string }>();
 
   const [order,   setOrder]   = useState<OrderData | null>(null);
-  const [tab,     setTab]     = useState<DetailTab>('lines');
   const [query,   setQuery]   = useState('');
   const [navOpen, setNavOpen] = useState(false);
   const [toast,   setToast]   = useState<string | null>(null);
@@ -1171,7 +1144,6 @@ export default function OrderDetailPage() {
     if (!bad.length) return;
     const target = bad[issueCursor.current % bad.length];
     issueCursor.current += 1;
-    setTab('lines');
     setQuery('');
     setTimeout(() => document.getElementById(`line-${target.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
   };
@@ -1181,7 +1153,7 @@ export default function OrderDetailPage() {
     { key: 'po', label: 'Purchase Order', done: !!order.purchaseOrder, detail: 'Required', onClick: () => focusField('op-purchase-order') },
     { key: 'contract', label: 'Contract', done: !!order.contract, detail: 'Required', onClick: () => focusField('op-contract') },
     { key: 'delivery', label: 'Delivery address', done: deliveryMissing.length === 0, detail: deliveryMissing.map(d => d.label).join(', '), onClick: () => focusField(deliveryMissing[0]?.fieldId ?? 'op-delivery-line1', true) },
-    { key: 'lines', label: 'Order lines', done: allPassed, detail: invalidCount > 0 ? `${invalidCount} to fix` : 'Add a line', onClick: invalidCount > 0 ? jumpToIssue : () => setTab('lines') },
+    { key: 'lines', label: 'Order lines', done: allPassed, detail: invalidCount > 0 ? `${invalidCount} to fix` : 'Add a line', onClick: invalidCount > 0 ? jumpToIssue : () => undefined },
     { key: 'promise', label: 'Promise dates', done: allPassed && undatedCount === 0, detail: undatedCount > 0 ? `${undatedCount} to date` : 'Needs valid lines', onClick: () => setDeliveryModalOpen(true) },
   ] : [];
   const todoCount = order ? [!!order.reference, !!order.purchaseOrder, !!order.contract, deliveryMissing.length === 0, allPassed, allPassed && undatedCount === 0].filter(done => !done).length : 0;
@@ -1252,7 +1224,6 @@ export default function OrderDetailPage() {
           <Breadcrumb orderNo={order.orderNo} />
           <OrderSummaryBar order={order} total={total} deliveryTotal={deliveryTotal} />
           <TabStrip
-            active={tab} onChange={setTab}
             right={
               !panelOpen ? (
                 <button onClick={() => setPanelOpen(true)} className="om-stroke-btn"
@@ -1264,19 +1235,15 @@ export default function OrderDetailPage() {
             }
           />
 
-          {tab === 'lines' ? (
-            <OrderLinesTable
-              lines={order.lines} currency={order.currency}
-              query={query} setQuery={setQuery}
-              invalidCount={invalidCount} undatedCount={undatedCount} onJumpToIssue={jumpToIssue}
-              onOpenDelivery={() => setDeliveryModalOpen(true)}
-              onUpdateLine={updateLine} onUpdateChild={updateChild}
-              onDuplicate={duplicateLine} onDelete={deleteLine}
-              onExplode={explodeLine} onReorder={reorderLines} onAddLine={addLine}
-            />
-          ) : (
-            <ComingSoon tab={tab} />
-          )}
+          <OrderLinesTable
+            lines={order.lines} currency={order.currency}
+            query={query} setQuery={setQuery}
+            invalidCount={invalidCount} undatedCount={undatedCount} onJumpToIssue={jumpToIssue}
+            onOpenDelivery={() => setDeliveryModalOpen(true)}
+            onUpdateLine={updateLine} onUpdateChild={updateChild}
+            onDuplicate={duplicateLine} onDelete={deleteLine}
+            onExplode={explodeLine} onReorder={reorderLines} onAddLine={addLine}
+          />
         </main>
 
         {panelOpen && (
