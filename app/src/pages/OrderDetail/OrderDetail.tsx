@@ -837,7 +837,7 @@ function ActionBar({ canSubmit, missingMeta, invalidCount, onSaveDraft, onSubmit
 }) {
   const ready = canSubmit && missingMeta.length === 0;
   return (
-    <div data-eos-actionbar style={{ position: 'sticky', bottom: 0, background: 'var(--bg)', borderTop: '1px solid var(--line)', padding: '16px 40px', display: 'flex', alignItems: 'center', gap: 24, boxShadow: '0 -2px 12px rgba(0,0,0,0.04)', zIndex: 20 }}>
+    <div data-eos-actionbar style={{ position: 'fixed', left: 0, right: 0, bottom: 0, background: 'var(--bg)', borderTop: '1px solid var(--line)', padding: '16px 40px', display: 'flex', alignItems: 'center', gap: 24, boxShadow: '0 -2px 12px rgba(0,0,0,0.04)', zIndex: 20 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ ...sBody, color: 'var(--ink-2)' }}>Total Order Value</div>
         <div style={{ fontWeight: 700, fontSize: 20, color: 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>{fmt(total, currency)}</div>
@@ -990,6 +990,22 @@ export default function OrderDetailPage() {
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelExpanded, setPanelExpanded] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  // Measured footer (action bar) height so the collapsed panel stops exactly above it
+  const [footerH, setFooterH] = useState(83);
+  useEffect(() => {
+    // The action bar only exists once the order has loaded, so wait for it
+    if (!order) return;
+    const el = document.querySelector<HTMLElement>('[data-eos-actionbar]');
+    if (!el) return;
+    // Distance from viewport bottom to the footer's top edge (covers short pages where it is not pinned)
+    const update = () => setFooterH(Math.max(0, Math.round(window.innerHeight - el.getBoundingClientRect().top)));
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => { ro.disconnect(); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); };
+  }, [!!order]);
   const [deliveryOpen, setDeliveryOpen] = useState(true);
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
   const issueCursor = useRef(0);
@@ -1258,7 +1274,7 @@ export default function OrderDetailPage() {
               ref={panelRef}
               aria-label="Order details"
               onFocus={(e) => { if (e.target.matches('input, select, textarea')) setPanelExpanded(true); }}
-              style={{ position: 'fixed', top: size.navH, right: 0, bottom: panelExpanded ? 0 : 83, zIndex: 50, width: panelExpanded ? 520 : 340, transition: 'width .2s ease, bottom .2s ease, box-shadow .2s ease', boxShadow: panelExpanded ? 'var(--shadow-pop)' : 'none', maxWidth: '100vw', overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
+              style={{ position: 'fixed', top: size.navH, right: 0, bottom: panelExpanded ? 0 : footerH, zIndex: 50, width: panelExpanded ? 520 : 340, transition: 'width .2s ease, bottom .2s ease, box-shadow .2s ease', boxShadow: panelExpanded ? 'var(--shadow-pop)' : 'none', maxWidth: '100vw', overflowY: 'auto', background: 'var(--bg)', borderLeft: '1px solid var(--line)' }}
             >
               <OrderDetailsPanel
                 order={order} onUpdateMeta={updateMeta} checklist={checklist}
@@ -1271,6 +1287,8 @@ export default function OrderDetailPage() {
         )}
       </div>
 
+      {/* Footer is fixed to the viewport bottom; spacer stops it covering the end of the page */}
+      <div aria-hidden="true" style={{ height: footerH }} />
       <ActionBar
         canSubmit={allPassed} missingMeta={missingMeta} invalidCount={invalidCount}
         total={total} currency={order.currency}
